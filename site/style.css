@@ -1,0 +1,382 @@
+/* ============================================
+   SYN7 LABS — Design System
+   ============================================ */
+
+:root {
+  --bg: #0a0e14;
+  --bg-light: #0d1117;
+  --white: #e0e0e0;
+  --cyan: #00f0ff;
+  --cyan-dim: rgba(0, 240, 255, 0.3);
+  --gray: #4a5060;
+  --gray-dim: #1a1f27;
+  --gray-line: #1e2530;
+  --font: 'SF Mono', 'Fira Code', 'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace;
+}
+
+/* ---- Reset & Base ---- */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--white);
+  font-family: var(--font);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* ---- Layout ---- */
+
+.container {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  width: 100%;
+  max-width: 800px;
+  padding: 2rem 1.5rem;
+  text-align: center;
+}
+
+/* ---- Typography ---- */
+
+.transmission {
+  font-size: 0.65rem;
+  letter-spacing: 0.35em;
+  color: var(--gray);
+  text-transform: uppercase;
+  margin-bottom: 2rem;
+  opacity: 0;
+}
+
+.logo {
+  font-size: clamp(5rem, 16vw, 13rem);
+  font-weight: 900;
+  line-height: 0.9;
+  letter-spacing: 0.02em;
+  margin-bottom: 1.5rem;
+  opacity: 0;
+  user-select: none;
+}
+
+.tagline {
+  font-size: clamp(0.55rem, 1.2vw, 0.8rem);
+  letter-spacing: 0.4em;
+  color: var(--white);
+  text-transform: uppercase;
+  margin-bottom: 2rem;
+  opacity: 0;
+  min-height: 1.2em;
+}
+
+.divider {
+  border: none;
+  height: 1px;
+  width: 60px;
+  background: var(--gray);
+  margin-bottom: 2rem;
+  opacity: 0;
+}
+
+.features {
+  font-size: clamp(0.55rem, 1.1vw, 0.75rem);
+  letter-spacing: 0.2em;
+  color: var(--gray);
+  margin-bottom: 2.5rem;
+  opacity: 0;
+}
+
+.collective {
+  font-size: clamp(0.5rem, 1vw, 0.7rem);
+  letter-spacing: 0.15em;
+  color: var(--cyan);
+  text-transform: uppercase;
+  margin-bottom: 3rem;
+  opacity: 0;
+}
+
+.collective__link {
+  transition: text-shadow 0.3s ease;
+}
+
+.collective__link:hover {
+  text-shadow: 0 0 12px var(--cyan-dim);
+}
+
+.footer {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 700px;
+  font-size: 0.6rem;
+  letter-spacing: 0.25em;
+  color: var(--gray);
+  text-transform: uppercase;
+  opacity: 0;
+}
+
+/* ---- Logo Glitch Effect ---- */
+
+.logo__seven {
+  position: relative;
+  display: inline-block;
+  color: var(--white);
+}
+
+.logo__seven::before,
+.logo__seven::after {
+  content: '7';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--cyan);
+  overflow: hidden;
+}
+
+.logo__seven::before {
+  clip-path: inset(0 0 55% 0);
+  animation: glitch-top 4s infinite steps(1);
+}
+
+.logo__seven::after {
+  clip-path: inset(55% 0 0 0);
+  animation: glitch-bottom 4s infinite steps(1);
+}
+
+@keyframes glitch-top {
+  0%, 100% { transform: translate(4px, -2px); }
+  3% { transform: translate(-3px, 1px); }
+  6% { transform: translate(4px, -2px); }
+  20% { transform: translate(4px, -2px); }
+  21% { transform: translate(-5px, 3px); }
+  22% { transform: translate(4px, -2px); }
+  50% { transform: translate(4px, -2px); }
+  51% { transform: translate(6px, -1px); }
+  53% { transform: translate(4px, -2px); }
+  75% { transform: translate(4px, -2px); }
+  76% { transform: translate(-4px, 2px); }
+  78% { transform: translate(4px, -2px); }
+}
+
+@keyframes glitch-bottom {
+  0%, 100% { transform: translate(-3px, 2px); }
+  5% { transform: translate(5px, -1px); }
+  7% { transform: translate(-3px, 2px); }
+  30% { transform: translate(-3px, 2px); }
+  31% { transform: translate(4px, -3px); }
+  33% { transform: translate(-3px, 2px); }
+  55% { transform: translate(-3px, 2px); }
+  56% { transform: translate(-6px, 1px); }
+  57% { transform: translate(-3px, 2px); }
+  80% { transform: translate(-3px, 2px); }
+  81% { transform: translate(3px, -2px); }
+  83% { transform: translate(-3px, 2px); }
+}
+
+/* Glitch burst — triggered by JS */
+.glitch-burst .logo__seven::before {
+  transform: translate(8px, -4px) !important;
+  text-shadow: -2px 0 var(--cyan);
+}
+
+.glitch-burst .logo__seven::after {
+  transform: translate(-8px, 4px) !important;
+  text-shadow: 2px 0 #ff0040;
+}
+
+.glitch-burst {
+  text-shadow: 0 0 20px var(--cyan-dim);
+}
+
+/* ---- Corner Brackets ---- */
+
+.corner {
+  position: fixed;
+  width: 40px;
+  height: 40px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.corner--tl {
+  top: 60px;
+  left: 60px;
+  border-top: 1px solid var(--gray-line);
+  border-left: 1px solid var(--gray-line);
+}
+
+.corner--tr {
+  top: 60px;
+  right: 60px;
+  border-top: 1px solid var(--gray-line);
+  border-right: 1px solid var(--gray-line);
+}
+
+.corner--bl {
+  bottom: 60px;
+  left: 60px;
+  border-bottom: 1px solid var(--gray-line);
+  border-left: 1px solid var(--gray-line);
+}
+
+.corner--br {
+  bottom: 60px;
+  right: 60px;
+  border-bottom: 1px solid var(--gray-line);
+  border-right: 1px solid var(--gray-line);
+}
+
+/* ---- Accent Lines (left side) ---- */
+
+.accent-lines {
+  position: fixed;
+  left: 30px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.accent-lines span {
+  display: block;
+  height: 1px;
+  background: var(--gray-line);
+}
+
+.accent-lines span:nth-child(1) { width: 50px; }
+.accent-lines span:nth-child(2) { width: 35px; }
+.accent-lines span:nth-child(3) { width: 20px; }
+
+/* ---- Scanlines Overlay ---- */
+
+.scanlines {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 100;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 3px,
+    rgba(0, 0, 0, 0.12) 3px,
+    rgba(0, 0, 0, 0.12) 6px
+  );
+  animation: flicker 8s infinite;
+}
+
+@keyframes flicker {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.35; }
+  92% { opacity: 0.45; }
+  93% { opacity: 0.3; }
+  94% { opacity: 0.45; }
+}
+
+/* ---- Noise Overlay ---- */
+
+.noise {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 99;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 256px 256px;
+}
+
+/* ---- Entry Animations ---- */
+
+.animate-in {
+  animation: fade-in-up 0.8s ease forwards;
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Typing cursor */
+.tagline.typing::after {
+  content: '|';
+  color: var(--cyan);
+  animation: blink-cursor 0.7s steps(1) infinite;
+  margin-left: 2px;
+  font-weight: 300;
+}
+
+@keyframes blink-cursor {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* ---- Responsive ---- */
+
+@media (max-width: 768px) {
+  .corner { width: 25px; height: 25px; }
+  .corner--tl, .corner--tr { top: 25px; }
+  .corner--bl, .corner--br { bottom: 25px; }
+  .corner--tl, .corner--bl { left: 25px; }
+  .corner--tr, .corner--br { right: 25px; }
+
+  .accent-lines { left: 15px; }
+  .accent-lines span:nth-child(1) { width: 30px; }
+  .accent-lines span:nth-child(2) { width: 20px; }
+  .accent-lines span:nth-child(3) { width: 10px; }
+
+  .tagline { letter-spacing: 0.25em; }
+  .features { letter-spacing: 0.12em; }
+  .collective { letter-spacing: 0.1em; }
+}
+
+@media (max-width: 480px) {
+  .container { padding: 1.5rem 1rem; }
+  .footer { flex-direction: column; align-items: center; gap: 0.5rem; }
+  .accent-lines { display: none; }
+}
+
+/* ---- Accessibility ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .transmission, .logo, .tagline, .divider,
+  .features, .collective, .footer {
+    opacity: 1 !important;
+  }
+}
