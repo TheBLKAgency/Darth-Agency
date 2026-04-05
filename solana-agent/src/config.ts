@@ -70,6 +70,10 @@ export const config = {
   // Data
   dbPath: env('DB_PATH', './data/trading.db'),
   snapshotIntervalMs: envNum('SNAPSHOT_INTERVAL_MS', 60 * 60_000), // hourly
+
+  // Server / Deployment
+  healthPort: envNum('HEALTH_PORT', 8080),
+  logFile: process.env.LOG_FILE ?? '',
 } as const;
 
 export type Config = typeof config;

@@ -8,6 +8,9 @@ import { registerTokenInfoTools } from './tools/token-info';
 import { registerPoolMonitorTools } from './tools/pool-monitor';
 import { toolRegistry } from './harness/tool-registry';
 import { closeDb } from './data/db';
+import { startHealthServer, stopHealthServer } from './monitoring/health';
+import { rpcPool } from './core/rpc';
+import { wallet } from './core/wallet';
 import { logger } from './monitoring/logger';
 
 async function main() {
@@ -18,8 +21,28 @@ async function main() {
   }, '=== DARTH SOLANA AGENT ===');
 
   if (!config.dryRun) {
-    logger.warn('⚠ LIVE TRADING MODE - Real funds will be used!');
+    logger.warn('LIVE TRADING MODE - Real funds will be used!');
   }
+
+  // Startup readiness checks
+  logger.info('Running startup checks...');
+
+  // 1. Verify RPC connectivity
+  let rpcOk = await rpcPool.healthCheck();
+  if (!rpcOk) {
+    for (let i = 1; i < config.rpcEndpoints.length; i++) {
+      rpcPool.rotate();
+      rpcOk = await rpcPool.healthCheck();
+      if (rpcOk) break;
+    }
+    if (!rpcOk) {
+      throw new Error('All RPC endpoints unreachable. Cannot start.');
+    }
+  }
+  logger.info({ endpoint: rpcPool.currentEndpoint }, 'RPC connection verified');
+
+  // 2. Verify wallet loads
+  logger.info({ publicKey: wallet.publicKey.toBase58() }, 'Wallet loaded');
 
   // Register all trading tools in the harness
   registerPriceTools();
@@ -31,12 +54,16 @@ async function main() {
 
   logger.info({ tools: toolRegistry.list() }, 'Tools registered');
 
+  // Start health check server
+  startHealthServer();
+
   // Start agent loop
   const agent = new AgentLoop();
 
   // Graceful shutdown
   const shutdown = async (signal: string) => {
     logger.info({ signal }, 'Shutdown signal received');
+    stopHealthServer();
     await agent.stop();
     closeDb();
     process.exit(0);

@@ -6,7 +6,12 @@
   "scripts": {
     "build": "tsc",
     "start": "tsx src/index.ts",
+    "start:prod": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
+    "docker:build": "docker compose build",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f --tail 100",
     "check-balance": "tsx scripts/check-balance.ts",
     "generate-wallet": "tsx scripts/generate-wallet.ts"
   },
