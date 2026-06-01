@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""
+build_world.py - Geography pipeline for the hex-world ("Vethara").
+
+Reads the equirectangular source map (world/source/world_source.jpg), overlays a
+flat-top hex grid (~200 columns around the equator, matching the grid baked into
+the source art), and derives the physical geography of an Earth-sized planet:
+
+  * per-hex terrain, elevation, climate band and biome           -> data/hexes.json
+  * named continents, oceans and mountain ranges (connected
+    components on the wrapped grid) plus traced major rivers      -> data/regions.json
+  * planet-scale constants                                        -> data/world_meta.json
+  * a relief-shaded "satellite" map + orthographic globe views    -> render/*.png
+  * biome / elevation / climate overlay maps                      -> render/*.png
+
+Everything downstream (the web map, the atlas) is generated from these files, so
+re-running this script after editing the source art regenerates the whole world.
+
+Scale: the source grid is flat-top hexes at a ~20px column pitch on a 4000px-wide
+2:1 equirectangular map => ~200 hexes around the equator. At 124.5 mi across-flats
+that is ~24,900 mi of circumference, i.e. an Earth-sized world (Earth = 24,901 mi).
+"""
+
+import json
+import math
+import os
+import numpy as np
+from PIL import Image
+from scipy import ndimage
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(ROOT, "source", "world_source.jpg")
+DATA = os.path.join(ROOT, "data")
+RENDER = os.path.join(ROOT, "render")
+
+# --- Planet constants (derived in chat; see module docstring) --------------
+HEX_ACROSS_FLATS_MI = 124.5
+HEXES_AROUND = 200
+CIRCUMFERENCE_MI = HEX_ACROSS_FLATS_MI * HEXES_AROUND       # 24,900
+RADIUS_MI = CIRCUMFERENCE_MI / (2 * math.pi)               # ~3,963
+SURFACE_AREA_MI2 = 4 * math.pi * RADIUS_MI ** 2            # ~197M
+HEX_AREA_MI2 = (math.sqrt(3) / 2) * HEX_ACROSS_FLATS_MI ** 2  # ~13,423
+MI_PER_KM = 0.621371
+
+# --- Hex grid layout on the equirectangular image --------------------------
+COLS = HEXES_AROUND                # 200 flat-top columns
+COL_PITCH = 1.0 / COLS             # in [0,1) longitude fraction
+# flat-top: row pitch (vertical) = sqrt(3)*s, col pitch (horizontal) = 1.5*s
+# => row_pitch / col_pitch = sqrt(3)/1.5 = 2/sqrt(3)
+ROW_PITCH_FRAC = COL_PITCH * (2 / math.sqrt(3))  # as fraction of *width*
+
+
+def load_source():
+    im = Image.open(SRC).convert("RGB")
+    return np.asarray(im).astype(np.float32) / 255.0, im.size  # (H,W,3), (W,H)
+
+
+def to_hsv(a):
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    mx = a.max(2); mn = a.min(2); df = mx - mn
+    val = mx
+    sat = np.where(mx > 1e-6, df / np.maximum(mx, 1e-6), 0.0)
+    rc = (mx - r) / np.maximum(df, 1e-6)
+    gc = (mx - g) / np.maximum(df, 1e-6)
+    bc = (mx - b) / np.maximum(df, 1e-6)
+    hue = (np.select([mx == r, mx == g, mx == b],
+                     [(bc - gc), (2 + rc - bc), (4 + gc - rc)]) / 6.0) % 1.0
+    return hue, sat, val
+
+
+def classify_pixels(a):
+    """Per-pixel masks: ice, water(+depth proxy), land(+elevation proxy).
+
+    Source palette (measured): ocean is pale cyan-blue with BLUE as the max
+    channel; land is green (g dominant) to tan/brown (r dominant); the polar
+    caps / map margin are near-white (high value, near-zero saturation).
+    """
+    hue, sat, val = to_hsv(a)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+
+    ice = (val > 0.85) & (sat < 0.11)
+    water = (~ice) & (b >= g - 0.01) & ((b - r) > 0.03)
+    land = ~(ice | water)
+
+    # Despeckle: collapse to a label map, median-filter out salt-and-pepper,
+    # then drop tiny stray land/water blobs that create rendering artefacts.
+    lab = np.where(ice, 2, np.where(land, 1, 0)).astype(np.uint8)
+    lab = ndimage.median_filter(lab, size=5)
+    ice, land, water = (lab == 2), (lab == 1), (lab == 0)
+    for mask, keep in ((land, 60), (water, 60)):
+        cc, n = ndimage.label(mask)
+        if n:
+            sizes = np.bincount(cc.ravel())
+            small = np.isin(cc, np.where(sizes < keep)[0]) & mask
+            lab[small] = 0 if mask is land else 1
+    ice, land, water = (lab == 2), (lab == 1), (lab == 0)
+
+    # Elevation proxy on land = continentality (distance from coast) blended
+    # with "aridity/redness" so the tan-brown interior highlands read highest.
+    redness = np.clip((r - b) * 2.0 + (0.70 - val) * 1.2, 0, 1)
+    cont = ndimage.distance_transform_edt(land)
+    if land.any():
+        cont = cont / max(np.percentile(cont[land], 97), 1e-6)
+    elev = np.where(land, 0.10 + 0.55 * np.clip(cont, 0, 1) + 0.45 * redness, 0.0)
+    elev = ndimage.gaussian_filter(elev * land, 2.0)
+    if land.any():
+        lo, hi = np.percentile(elev[land], [4, 99])
+        elev = np.clip((elev - lo) / max(hi - lo, 1e-6), 0, 1) * land
+
+    # Ocean depth proxy: distance from any non-water.
+    depth = ndimage.distance_transform_edt(water)
+    if water.any():
+        depth = np.clip(depth / np.percentile(depth[water], 96), 0, 1)
+    return dict(hue=hue, sat=sat, val=val, ice=ice, water=water, land=land,
+                elev=elev.astype(np.float32), depth=depth.astype(np.float32))
+
+
+def climate_band(lat):
+    a = abs(lat)
+    if a >= 72: return "polar"
+    if a >= 60: return "subpolar"
+    if a >= 45: return "cool_temperate"
+    if a >= 32: return "temperate"
+    if a >= 18: return "subtropical"
+    if a >= 8:  return "tropical"
+    return "equatorial"
+
+
+def biome_for(is_land, is_ice, lat, elev, greenness, dryness, depth):
+    if not is_land:
+        if is_ice: return "Sea Ice"
+        return "Coastal Waters" if depth < 0.18 else "Open Ocean"
+    band = climate_band(lat)
+    if is_ice or band == "polar":
+        return "Glacier / Ice Cap" if elev > 0.6 else "Polar Desert"
+    if elev > 0.78:
+        return "Alpine / High Mountain"
+    if elev > 0.58:
+        return "Montane Highlands"
+    if band == "subpolar":
+        return "Tundra" if greenness < 0.45 else "Boreal Forest (Taiga)"
+    if band == "cool_temperate":
+        if dryness > 0.55: return "Temperate Grassland / Steppe"
+        return "Boreal Forest (Taiga)" if greenness > 0.6 else "Temperate Forest"
+    if band == "temperate":
+        if dryness > 0.6: return "Temperate Grassland / Steppe"
+        return "Temperate Forest"
+    if band == "subtropical":
+        if dryness > 0.55: return "Hot Desert"
+        return "Mediterranean Scrub" if greenness < 0.6 else "Subtropical Forest"
+    if band == "tropical":
+        return "Tropical Savanna" if dryness > 0.5 else "Tropical Seasonal Forest"
+    # equatorial
+    return "Tropical Rainforest" if greenness > 0.45 else "Tropical Wet Plains"
+
+
+def build_hexes(a, px):
+    H, W, _ = a.shape
+    hue, sat, val = px["hue"], px["sat"], px["val"]
+    rows = int(1.0 / ROW_PITCH_FRAC * (H / W)) + 2
+    hexes = []
+    # grid[col][row] -> index for neighbour lookups
+    grid = {}
+    sample_r = max(2, int(W * COL_PITCH * 0.5))
+    for c in range(COLS):
+        cx_frac = (c + 0.5) * COL_PITCH
+        for r in range(rows):
+            cy_frac = (r + 0.5) * ROW_PITCH_FRAC + (ROW_PITCH_FRAC * 0.5 if c % 2 else 0)
+            py = cy_frac * W  # vertical measured in same unit as width
+            if py >= H:
+                continue
+            px_x = int(cx_frac * W) % W
+            px_y = int(py)
+            y0, y1 = max(0, px_y - sample_r), min(H, px_y + sample_r + 1)
+            x0, x1 = max(0, px_x - sample_r), min(W, px_x + sample_r + 1)
+            patch = a[y0:y1, x0:x1]
+            mh = hue[y0:y1, x0:x1].mean()
+            ms = sat[y0:y1, x0:x1].mean()
+            mv = val[y0:y1, x0:x1].mean()
+            is_ice = bool(px["ice"][y0:y1, x0:x1].mean() > 0.5)
+            water_frac = float(px["water"][y0:y1, x0:x1].mean())
+            is_land = water_frac < 0.5 and not is_ice
+            elev = float(px["elev"][y0:y1, x0:x1].mean())
+            depth = float(px["depth"][y0:y1, x0:x1].mean())
+
+            lon = cx_frac * 360.0 - 180.0
+            lat = 90.0 - cy_frac * (H / W) * 180.0 * (W / H)  # = 90 - cy_frac*180
+            lat = 90.0 - (py / H) * 180.0
+
+            greenness = float(np.clip((patch[..., 1] - patch[..., 0]) * 2 + 0.4, 0, 1).mean())
+            dryness = float(np.clip((mh < 0.18) * (ms) * 2 + (1 - greenness) * 0.4, 0, 1))
+            biome = biome_for(is_land, is_ice, lat, elev, greenness, dryness, depth)
+            idx = len(hexes)
+            grid[(c, r)] = idx
+            hexes.append(dict(
+                id=idx, col=c, row=r,
+                lon=round(lon, 3), lat=round(lat, 3),
+                terrain=("ice" if is_ice else "land" if is_land else "water"),
+                elev=round(elev, 3), depth=round(depth, 3),
+                climate=climate_band(lat), biome=biome,
+                greenness=round(greenness, 3), dryness=round(dryness, 3),
+            ))
+    return hexes, grid, rows
+
+
+def neighbors_flat_top(c, r):
+    """Flat-top offset (odd-q vertical layout) neighbour columns/rows."""
+    if c % 2 == 0:
+        deltas = [(+1, 0), (+1, -1), (0, -1), (-1, -1), (-1, 0), (0, +1)]
+    else:
+        deltas = [(+1, +1), (+1, 0), (0, -1), (-1, 0), (-1, +1), (0, +1)]
+    return [((c + dc) % COLS, r + dr) for dc, dr in deltas]
+
+
+def connected_components(hexes, grid, predicate):
+    seen = set()
+    comps = []
+    for h in hexes:
+        if h["id"] in seen or not predicate(h):
+            continue
+        stack = [h]
+        comp = []
+        seen.add(h["id"])
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nc, nr in neighbors_flat_top(cur["col"], cur["row"]):
+                ni = grid.get((nc, nr))
+                if ni is None or ni in seen:
+                    continue
+                nh = hexes[ni]
+                if predicate(nh):
+                    seen.add(ni)
+                    stack.append(nh)
+        comps.append(comp)
+    return comps
+
+
+# --- deterministic fantasy name generator ----------------------------------
+_PRE = ["Vel", "Khar", "Auld", "Mor", "Tes", "Yr", "Cael", "Dorn", "Sah",
+        "Ulth", "Bre", "Nim", "Oss", "Vand", "Zeph", "Tharn", "Eld", "Kor",
+        "Lyr", "Hesh", "Marn", "Quel", "Sed", "Ither", "Pyr", "Gald"]
+_MID = ["a", "e", "o", "i", "ae", "u", "ya", "ei", "oa", "au"]
+_SUF = ["thys", "mar", "dane", "wyn", "gard", "reth", "sca", "vond", "loth",
+        "mere", "rim", "dor", "shal", "vek", "tane", "wuld", "ock", "ria",
+        "heim", "fell", "spire", "watch", "reach", "holt"]
+
+
+def make_name(seed, kind="land"):
+    rng = np.random.default_rng(abs(seed) % (2**32))
+    n = _PRE[rng.integers(len(_PRE))] + _MID[rng.integers(len(_MID))] + _SUF[rng.integers(len(_SUF))]
+    n = n[0].upper() + n[1:]
+    tags = {"ocean": ["Ocean", "Sea", "Deep", "Expanse", "Reach"],
+            "land": [""],
+            "range": ["Mountains", "Range", "Peaks", "Spires", "Heights", "Massif"]}
+    tag = tags[kind][rng.integers(len(tags[kind]))]
+    if kind == "ocean":
+        return f"The {n} {tag}"
+    if kind == "range":
+        return f"The {n} {tag}"
+    return n  # bare name; the region's `kind` field says continent/island/etc.
+
+
+def centroid_seed(comp):
+    cx = sum(h["lon"] for h in comp) / len(comp)
+    cy = sum(h["lat"] for h in comp) / len(comp)
+    return int((cx + 180) * 1000 + (cy + 90) * 7 + len(comp))
+
+
+def trace_rivers(hexes, grid, max_rivers=14):
+    """Steepest-descent from elevation maxima to water; keep the longest."""
+    by_id = {h["id"]: h for h in hexes}
+    land = [h for h in hexes if h["terrain"] == "land"]
+    # sources: local elevation maxima, fairly high
+    sources = []
+    for h in land:
+        if h["elev"] < 0.55:
+            continue
+        nb = [by_id[grid[(nc, nr)]] for nc, nr in neighbors_flat_top(h["col"], h["row"])
+              if (nc, nr) in grid]
+        if nb and h["elev"] >= max(n["elev"] for n in nb):
+            sources.append(h)
+    rivers = []
+    for s in sources:
+        path = [s]
+        cur = s
+        visited = {s["id"]}
+        for _ in range(400):
+            nb = [by_id[grid[(nc, nr)]] for nc, nr in neighbors_flat_top(cur["col"], cur["row"])
+                  if (nc, nr) in grid and grid[(nc, nr)] not in visited]
+            if not nb:
+                break
+            nxt = min(nb, key=lambda x: x["elev"])
+            path.append(nxt)
+            visited.add(nxt["id"])
+            cur = nxt
+            if nxt["terrain"] != "land":
+                break
+        if len(path) >= 6 and path[-1]["terrain"] != "land":
+            rivers.append(path)
+    rivers.sort(key=len, reverse=True)
+    out = []
+    for p in rivers[:max_rivers]:
+        out.append(dict(
+            name=make_name(centroid_seed(p), "land") + " River",
+            length_hexes=len(p),
+            length_mi=round(len(p) * HEX_ACROSS_FLATS_MI),
+            path=[h["id"] for h in p],
+            mouth=dict(lon=p[-1]["lon"], lat=p[-1]["lat"]),
+            source=dict(lon=p[0]["lon"], lat=p[0]["lat"]),
+        ))
+    return out
+
+
+def build_regions(hexes, grid):
+    land_comps = connected_components(hexes, grid, lambda h: h["terrain"] == "land")
+    land_comps.sort(key=len, reverse=True)
+    continents = []
+    for i, comp in enumerate(land_comps):
+        if len(comp) < 6:
+            continue
+        lons = [h["lon"] for h in comp]; lats = [h["lat"] for h in comp]
+        kind = "Continent" if len(comp) > 250 else ("Subcontinent" if len(comp) > 90
+                else "Island" if len(comp) > 12 else "Islet group")
+        continents.append(dict(
+            id=i, name=make_name(centroid_seed(comp), "land"), kind=kind,
+            hex_count=len(comp), area_mi2=round(len(comp) * HEX_AREA_MI2),
+            centroid=dict(lon=round(sum(lons) / len(lons), 2), lat=round(sum(lats) / len(lats), 2)),
+            bbox=dict(lon=[round(min(lons), 1), round(max(lons), 1)],
+                      lat=[round(min(lats), 1), round(max(lats), 1)]),
+            hex_ids=[h["id"] for h in comp],
+        ))
+
+    ocean_comps = connected_components(hexes, grid, lambda h: h["terrain"] == "water")
+    ocean_comps.sort(key=len, reverse=True)
+    oceans = []
+    for i, comp in enumerate(ocean_comps):
+        if len(comp) < 40:
+            continue
+        lons = [h["lon"] for h in comp]; lats = [h["lat"] for h in comp]
+        oceans.append(dict(
+            id=i, name=make_name(centroid_seed(comp) + 7, "ocean"),
+            hex_count=len(comp), area_mi2=round(len(comp) * HEX_AREA_MI2),
+            centroid=dict(lon=round(sum(lons) / len(lons), 2), lat=round(sum(lats) / len(lats), 2)),
+        ))
+
+    range_comps = connected_components(hexes, grid,
+                                       lambda h: h["terrain"] == "land" and h["elev"] > 0.6)
+    range_comps.sort(key=len, reverse=True)
+    ranges = []
+    for i, comp in enumerate(range_comps):
+        if len(comp) < 5:
+            continue
+        lons = [h["lon"] for h in comp]; lats = [h["lat"] for h in comp]
+        peak = max(comp, key=lambda h: h["elev"])
+        # map elevation proxy -> plausible feet (sea level..~22,000 ft)
+        peak_ft = int(2000 + peak["elev"] * 20000)
+        # length from the cluster's longest span (a range is a chain, not a blob).
+        # Handle antimeridian wrap: use the smaller of the direct / wrapped span.
+        lon_span = min(max(lons) - min(lons), 360 - (max(lons) - min(lons)))
+        span_mi = max(lon_span, max(lats) - min(lats)) * (CIRCUMFERENCE_MI / 360.0)
+        ranges.append(dict(
+            id=i, name=make_name(centroid_seed(comp) + 13, "range"),
+            hex_count=len(comp), area_mi2=round(len(comp) * HEX_AREA_MI2),
+            length_mi=round(max(span_mi, math.sqrt(len(comp)) * HEX_ACROSS_FLATS_MI)),
+            highest_peak_ft=peak_ft,
+            centroid=dict(lon=round(sum(lons) / len(lons), 2), lat=round(sum(lats) / len(lats), 2)),
+            hex_ids=[h["id"] for h in comp],
+        ))
+
+    rivers = trace_rivers(hexes, grid)
+    return dict(continents=continents, oceans=oceans, ranges=ranges, rivers=rivers)
+
+
+# --- rendering --------------------------------------------------------------
+def render_satellite(a, px):
+    """Relief-shaded, color-graded 'satellite' version of the source map.
+
+    Land colour is driven by the *source* greenness/dryness (so forests stay
+    green and arid belts stay tan) tinted toward bare rock with elevation; snow
+    only appears where it is both high AND cold. A NW hillshade adds relief.
+    """
+    H, W, _ = a.shape
+    elev, depth = px["elev"], px["depth"]
+    land, water, ice = px["land"], px["water"], px["ice"]
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+
+    lat = 90.0 - (np.arange(H)[:, None] / H) * 180.0
+    abslat = np.abs(np.broadcast_to(lat, (H, W)))
+
+    # hillshade from elevation gradient (light from NW)
+    gy, gx = np.gradient(ndimage.gaussian_filter(elev, 1.2))
+    az, alt = math.radians(315), math.radians(45)
+    slope = np.arctan(np.hypot(gx, gy) * 10)
+    aspect = np.arctan2(-gx, gy)
+    shade = (np.sin(alt) * np.cos(slope) +
+             np.cos(alt) * np.sin(slope) * np.cos(az - aspect))
+    shade = np.clip(0.72 + 0.5 * shade, 0.6, 1.3)[..., None]
+
+    # land base colour: green (lush) <-> tan (dry), set by source channels
+    lush = np.clip((g - r) * 3.0 + (g - b) * 1.5, 0, 1)[..., None]
+    green = np.array([0.16, 0.42, 0.16])
+    tan = np.array([0.60, 0.52, 0.30])
+    base = tan + (green - tan) * lush
+    rock = np.array([0.46, 0.40, 0.34])
+    e = elev[..., None]
+    base = base + (rock - base) * np.clip((e - 0.55) / 0.4, 0, 1)
+    snow = np.clip((e[..., 0] - 0.7) * 3, 0, 1) * np.clip((abslat - 45) / 25, 0, 1)
+    snow = snow[..., None]
+    base = base + (np.array([0.93, 0.94, 0.97]) - base) * snow
+    land_col = np.clip(base * shade, 0, 1)
+
+    # Ocean: deep navy (deep) -> teal (shallow); smoothed depth avoids blotches
+    d = ndimage.gaussian_filter(depth, 2.0)[..., None]
+    deep = np.array([0.03, 0.10, 0.28])
+    shallow = np.array([0.16, 0.45, 0.62])
+    ocean_col = deep + (shallow - deep) * (1 - d)
+
+    out = np.where(land[..., None], land_col, ocean_col)
+    out = np.where(ice[..., None], np.array([0.95, 0.96, 0.99]), out)
+    out = np.clip(out, 0, 1)
+    mean = out.mean(2, keepdims=True)
+    out = np.clip(mean + (out - mean) * 1.12, 0, 1)
+    img = Image.fromarray((out * 255).astype(np.uint8))
+    img.resize((2000, 1000), Image.LANCZOS).save(
+        os.path.join(RENDER, "satellite_map.png"), optimize=True)
+    return out  # full-res array kept for globe texture sampling
+
+
+def render_globe(sat, lon0, lat0, name, size=900):
+    """Orthographic projection of the satellite texture onto a sphere."""
+    H, W, _ = sat.shape
+    R = size // 2 - 30
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    x = (xx - size / 2) / R
+    y = -(yy - size / 2) / R
+    rho2 = x * x + y * y
+    inside = rho2 <= 1.0
+    z = np.sqrt(np.clip(1 - rho2, 0, 1))
+
+    lat0r, lon0r = math.radians(lat0), math.radians(lon0)
+    # rotate visible hemisphere to (lat0,lon0)
+    lat = np.arcsin(np.clip(z * math.sin(lat0r) + y * math.cos(lat0r), -1, 1))
+    lon = lon0r + np.arctan2(x, z * math.cos(lat0r) - y * math.sin(lat0r))
+    u = ((np.degrees(lon) + 180) % 360) / 360.0
+    v = (90 - np.degrees(lat)) / 180.0
+    sx = np.clip((u * W).astype(int), 0, W - 1)
+    sy = np.clip((v * H).astype(int), 0, H - 1)
+    sample = sat[sy, sx]
+
+    # limb darkening + thin atmosphere halo
+    limb = np.clip(0.55 + 0.55 * z, 0, 1)[..., None]
+    disk = sample * limb
+    img = np.zeros((size, size, 4), np.float32)
+    img[..., :3] = disk
+    img[..., 3] = inside.astype(np.float32)
+    # atmosphere ring
+    ring = np.exp(-((np.sqrt(rho2) - 1.0) * 18) ** 2) * (~inside)
+    halo = np.array([0.45, 0.62, 0.95])
+    for c in range(3):
+        img[..., c] = np.where(inside, img[..., c], halo[c])
+    img[..., 3] = np.clip(img[..., 3] + ring * 0.9, 0, 1)
+    out = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8), "RGBA")
+    out.save(os.path.join(RENDER, f"globe_{name}.png"))
+
+
+def render_labeled(sat, regions):
+    """Satellite map annotated with continent / ocean / range names + graticule."""
+    from PIL import ImageDraw, ImageFont
+    H, W, _ = sat.shape
+    img = Image.fromarray((np.clip(sat, 0, 1) * 255).astype(np.uint8)).convert("RGB")
+    dr = ImageDraw.Draw(img, "RGBA")
+    fp = "/usr/share/fonts/truetype/dejavu/"
+    f_big = ImageFont.truetype(fp + "DejaVuSerif-Bold.ttf", 40)
+    f_med = ImageFont.truetype(fp + "DejaVuSerif.ttf", 26)
+    f_sm = ImageFont.truetype(fp + "DejaVuSans.ttf", 20)
+
+    def xy(lon, lat):
+        return ((lon + 180) / 360 * W, (90 - lat) / 180 * H)
+
+    # graticule every 30 deg
+    for lon in range(-150, 181, 30):
+        x, _ = xy(lon, 0); dr.line([(x, 0), (x, H)], fill=(255, 255, 255, 35), width=1)
+    for lat in range(-60, 61, 30):
+        _, y = xy(0, lat); dr.line([(0, y), (W, y)], fill=(255, 255, 255, 35), width=1)
+
+    def text(lon, lat, s, font, col=(255, 255, 255)):
+        x, y = xy(lon, lat)
+        bb = dr.textbbox((0, 0), s, font=font)
+        x -= (bb[2] - bb[0]) / 2; y -= (bb[3] - bb[1]) / 2
+        for ox, oy in [(-2, 0), (2, 0), (0, -2), (0, 2)]:
+            dr.text((x + ox, y + oy), s, font=font, fill=(0, 0, 0, 200))
+        dr.text((x, y), s, font=font, fill=col)
+
+    for o in regions["oceans"][:4]:
+        if o["hex_count"] > 300:
+            text(o["centroid"]["lon"], o["centroid"]["lat"], o["name"].upper(),
+                 f_med, (200, 225, 255))
+    for c in regions["continents"]:
+        if c["kind"] in ("Continent", "Subcontinent"):
+            text(c["centroid"]["lon"], c["centroid"]["lat"], c["name"], f_big,
+                 (255, 248, 230))
+        elif c["hex_count"] > 18:
+            text(c["centroid"]["lon"], c["centroid"]["lat"], c["name"], f_sm,
+                 (255, 245, 225))
+    for m in sorted(regions["ranges"], key=lambda x: -x["hex_count"])[:7]:
+        text(m["centroid"]["lon"], m["centroid"]["lat"], "▲ " + m["name"],
+             f_sm, (255, 220, 200))
+    img.resize((2000, 1000), Image.LANCZOS).save(
+        os.path.join(RENDER, "atlas_labeled.png"), optimize=True)
+
+
+def render_overlay(hexes, key, palette, fname, W=1200, H=600):
+    """Low-res thematic raster (biome/climate/elevation) for the atlas."""
+    img = np.zeros((H, W, 3), np.uint8)
+    # paint by nearest hex via simple scatter of filled cells
+    for h in hexes:
+        x = int((h["lon"] + 180) / 360 * W)
+        y = int((90 - h["lat"]) / 180 * H)
+        col = palette(h)
+        img[max(0, y - 4):y + 4, max(0, x - 4):x + 4] = col
+    Image.fromarray(img).save(os.path.join(RENDER, fname))
+
+
+def main():
+    os.makedirs(DATA, exist_ok=True)
+    os.makedirs(RENDER, exist_ok=True)
+    a, (W, H) = load_source()
+    print(f"source {W}x{H}")
+    px = classify_pixels(a)
+    print("water %.1f%% land %.1f%% ice %.1f%%" %
+          (100 * px["water"].mean(), 100 * px["land"].mean(), 100 * px["ice"].mean()))
+
+    hexes, grid, rows = build_hexes(a, px)
+    print(f"hex grid: {COLS} cols x {rows} rows -> {len(hexes)} cells")
+    tcount = {}
+    for h in hexes:
+        tcount[h["terrain"]] = tcount.get(h["terrain"], 0) + 1
+    print("hex terrain:", tcount)
+
+    regions = build_regions(hexes, grid)
+    print(f"continents={len(regions['continents'])} oceans={len(regions['oceans'])} "
+          f"ranges={len(regions['ranges'])} rivers={len(regions['rivers'])}")
+
+    meta = dict(
+        name="Vethara",
+        hex_across_flats_mi=HEX_ACROSS_FLATS_MI,
+        hexes_around_equator=HEXES_AROUND,
+        circumference_mi=round(CIRCUMFERENCE_MI),
+        circumference_km=round(CIRCUMFERENCE_MI / MI_PER_KM),
+        radius_mi=round(RADIUS_MI),
+        radius_km=round(RADIUS_MI / MI_PER_KM),
+        diameter_mi=round(2 * RADIUS_MI),
+        surface_area_mi2=round(SURFACE_AREA_MI2),
+        surface_area_km2=round(SURFACE_AREA_MI2 / MI_PER_KM ** 2),
+        hex_area_mi2=round(HEX_AREA_MI2),
+        hex_area_km2=round(HEX_AREA_MI2 / MI_PER_KM ** 2),
+        total_hexes_estimate=round(SURFACE_AREA_MI2 / HEX_AREA_MI2),
+        grid_cols=COLS, grid_rows=rows,
+        earth_circumference_mi=24901,
+        land_fraction=round(tcount.get("land", 0) / len(hexes), 3),
+        water_fraction=round(tcount.get("water", 0) / len(hexes), 3),
+        ice_fraction=round(tcount.get("ice", 0) / len(hexes), 3),
+    )
+
+    with open(os.path.join(DATA, "world_meta.json"), "w") as f:
+        json.dump(meta, f, indent=2)
+    # hexes.json: keep it compact for the web map
+    with open(os.path.join(DATA, "hexes.json"), "w") as f:
+        json.dump(dict(meta=meta, hexes=hexes), f, separators=(",", ":"))
+    with open(os.path.join(DATA, "regions.json"), "w") as f:
+        json.dump(regions, f, indent=2)
+
+    sat = render_satellite(a, px)
+    render_labeled(sat, regions)
+    # globe views centred on the main landmasses + an ocean hemisphere
+    cents = [(c["centroid"]["lon"], c["centroid"]["lat"]) for c in regions["continents"][:2]]
+    render_globe(sat, cents[0][0] if cents else 0, 15, "primary")
+    render_globe(sat, (cents[0][0] + 120) if cents else 120, 10, "east")
+    render_globe(sat, (cents[0][0] + 240) if cents else 240, -10, "west")
+
+    BIOME_COLORS = {
+        "Open Ocean": (20, 60, 120), "Coastal Waters": (60, 130, 170),
+        "Sea Ice": (220, 235, 245), "Glacier / Ice Cap": (235, 240, 250),
+        "Polar Desert": (200, 205, 215), "Tundra": (160, 170, 140),
+        "Boreal Forest (Taiga)": (40, 90, 70), "Temperate Forest": (40, 120, 55),
+        "Temperate Grassland / Steppe": (170, 180, 90),
+        "Mediterranean Scrub": (180, 160, 80), "Subtropical Forest": (60, 140, 70),
+        "Hot Desert": (220, 195, 120), "Tropical Savanna": (190, 175, 90),
+        "Tropical Seasonal Forest": (70, 150, 60), "Tropical Rainforest": (20, 100, 40),
+        "Tropical Wet Plains": (90, 160, 80), "Montane Highlands": (130, 110, 90),
+        "Alpine / High Mountain": (210, 210, 215),
+    }
+    render_overlay(hexes, "biome", lambda h: BIOME_COLORS.get(h["biome"], (0, 0, 0)),
+                   "biome_map.png")
+    render_overlay(hexes, "elev",
+                   lambda h: ((30, 60, 120) if h["terrain"] != "land"
+                              else tuple(int(c) for c in (40 + 200 * h["elev"],
+                                                          120 - 60 * h["elev"],
+                                                          60))),
+                   "elevation_map.png")
+    CB = {"polar": (235, 240, 250), "subpolar": (170, 200, 220),
+          "cool_temperate": (90, 160, 180), "temperate": (90, 180, 110),
+          "subtropical": (220, 200, 110), "tropical": (230, 160, 80),
+          "equatorial": (210, 90, 70)}
+    render_overlay(hexes, "climate",
+                   lambda h: CB[h["climate"]] if h["terrain"] == "land" else (30, 55, 95),
+                   "climate_map.png")
+    print("renders written to", RENDER)
+
+
+if __name__ == "__main__":
+    main()
