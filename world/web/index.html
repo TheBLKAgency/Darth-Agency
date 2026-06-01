@@ -101,6 +101,7 @@ const CLIMATE_COLORS = {
   polar:"#ebf0fa", subpolar:"#aac8dc", cool_temperate:"#5aa0b4",
   temperate:"#5ab46e", subtropical:"#dcc86e", tropical:"#e6a050", equatorial:"#d25a46"
 };
+const EMBED = window.VETHARA_EMBED || null;  // set by the standalone build
 let META, HEXES, REGIONS, NATIONS, natById={}, colBuckets={}, byId={};
 let mode="satellite", proj="flat";
 let showGrid=false, showLabels=true, showRivers=true, autoSpin=true;
@@ -241,7 +242,7 @@ function loadTex(name){
     const im=new Image(); im.onload=()=>{ const c=document.createElement("canvas"); c.width=im.width;c.height=im.height;
       const cx2=c.getContext("2d"); cx2.drawImage(im,0,0);
       texCache[name]={data:cx2.getImageData(0,0,im.width,im.height).data,w:im.width,h:im.height}; res(texCache[name]); };
-    im.src="../render/"+TEX[name]; });
+    im.src=EMBED?EMBED.tex[name]:"../render/"+TEX[name]; });
 }
 let curTex=null;
 async function setGlobeTex(){ curTex=await loadTex(mode); }
@@ -330,18 +331,19 @@ document.getElementById("rivers").onchange=e=>{showRivers=e.target.checked;draw(
 document.getElementById("spin").onchange=e=>{autoSpin=e.target.checked;};
 
 async function load(){
-  const [hx,rg,nt]=await Promise.all([
-    fetch("../data/hexes.json").then(r=>r.json()),
-    fetch("../data/regions.json").then(r=>r.json()),
-    fetch("../data/nations.json").then(r=>r.json())
-  ]);
+  const [hx,rg,nt]= EMBED ? [EMBED.hexes, EMBED.regions, EMBED.nations]
+    : await Promise.all([
+        fetch("../data/hexes.json").then(r=>r.json()),
+        fetch("../data/regions.json").then(r=>r.json()),
+        fetch("../data/nations.json").then(r=>r.json())
+      ]);
   META=hx.meta; HEXES=hx.hexes; REGIONS=rg; NATIONS=nt.nations;
   NATIONS.forEach(n=>natById[n.id]=n);
   HEXES.forEach(h=>{ byId[h.id]=h; (colBuckets[h.col]=colBuckets[h.col]||[]).push(h); });
   HS=(BW/META.grid_cols)/1.5;
   document.getElementById("sub").textContent =
     `${META.circumference_mi.toLocaleString()} mi around · ${NATIONS.length} nations · ${(META.land_fraction*100).toFixed(0)}% land`;
-  sat.onload=()=>{satReady=true;draw();}; sat.src="../render/satellite_map.png";
+  sat.onload=()=>{satReady=true;draw();}; sat.src=EMBED?EMBED.tex.satellite:"../render/satellite_map.png";
   const st=document.getElementById("stage"); scale=st.clientWidth/BW; ox=0; oy=(st.clientHeight-BH*scale)/2;
   buildModes(); buildLegend(); resize();
 }
