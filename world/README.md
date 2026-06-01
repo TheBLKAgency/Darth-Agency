@@ -28,8 +28,10 @@ world/
 │   ├── world_meta.json  ← planet constants
 │   ├── hexes.json       ← every hex: lon/lat, terrain, elevation, climate, biome, nation
 │   ├── regions.json     ← continents, oceans, ranges, rivers (with hex membership)
-│   └── nations.json     ← 46 nations: capital, culture, government, borders, hexes
-├── render/              ← satellite + political maps, globe views, biome/climate/elev maps
+│   ├── nations.json     ← 46 nations: capital, culture, government, borders, hexes
+│   └── routes.json      ← trade network: roads, sea lanes, ports, hubs
+├── render/              ← satellite + political + routes maps, globe views, overlays
+├── build_standalone.py  ← bundle the app into one offline vethara_standalone.html
 └── web/index.html       ← interactive hex map + drag-to-rotate 3D globe
 ```
 
@@ -53,7 +55,12 @@ python3 -m http.server 8000         # serve the interactive map
 - **Hover** for a tooltip, **click** to pin a hex and see its biome, climate
   band, elevation, aridity, coordinates, landmass, mountain range, and **which
   nation owns it** (culture, government, capital).
-- Toggle the **hex grid**, **region labels**, and **rivers**.
+- Toggle the **hex grid**, **region labels**, **rivers**, and **trade routes**
+  (roads + sea lanes).
+
+**One-file offline build:** run `python3 build_standalone.py` to bundle the whole
+app (data + images inlined) into `vethara_standalone.html` — double-click to run
+in any browser with no server or network.
 
 ## The data model (`data/hexes.json`)
 
@@ -81,6 +88,8 @@ Everything keys off constants at the top of `build_world.py`:
   (widen the desert thresholds for a drier, Dune-like world).
 - `build_nations(target, dmin_deg, CAP)` — number of nations, their spacing
   (big vs. small states), and how far power projects before land turns frontier.
+- `build_routes()` — road cost weights (mountain/desert repulsion, river
+  attraction) and sea-lane density.
 - `classify_pixels()` — how the source colors map to land / ocean / ice / height.
 
 Edit the source map and re-run, or tune the constants and re-run — the atlas,

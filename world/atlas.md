@@ -374,7 +374,49 @@ same map always yields the same nations; **rename and re-flavor freely** — the
 
 ---
 
-## 12 · Worldbuilding Hooks
+## 12 · Trade & Travel — Roads and Sea Lanes
+
+With nations placed, a **trade network** is grown over them. **Land roads** are
+least-cost paths from each capital to its neighbors' capitals — cheap along
+river valleys and lowlands, expensive over mountains and deserts — so the road
+graph naturally threads the passes and follows the rivers. **Sea lanes** connect
+each port to its nearest neighbors across open water. The result: **58 roads**
+(~119,000 road-miles) and **73 sea lanes** (~147,000 sea-miles) linking 46 ports.
+
+![Trade routes](render/routes_map.png)
+
+**Great trade hubs** (most-connected capitals — the natural crossroads where
+wealth, power, and intrigue concentrate):
+
+| Hub | Connections | Why it matters |
+|---|---:|---|
+| The Ulthyareth Republic | 10 | The central exchange of the world's roads & lanes |
+| The Isharia Oasis League | 8 | Desert crossroads — caravans converge on the oases |
+| The Koraewatch Emirate | 8 | Gateway between the drylands and the sea |
+| The Koryawuld Republic | 8 | Maritime hub of its basin |
+| The Vandeitane Duchy | 8 | Inland road junction |
+
+**The great highways & lanes:**
+- **Longest road** — the Dunoatane City-States ↔ the Kerautane Dominion, **~5,976
+  mi** across 49 hexes: a continental trunk road, the Silk-Road of Vethara.
+- **Longest sea lane** — Tesidane ↔ Zephamere, **~5,104 mi** of open-ocean
+  sailing: the kind of crossing that builds (and sinks) merchant dynasties.
+
+Full network — every road and lane as an ordered list of hexes, every port, and
+the hub-degree ranking — is in [`data/routes.json`](data/routes.json). In the
+web map, toggle **Trade routes** to overlay roads (amber) and sea lanes (dashed
+cyan) on any view. **Strategic reading:** the hubs are your great cities and
+casus-belli magnets; the longest roads and lanes are the supply lines that armies
+and plagues travel; choke points (mountain passes, narrow straits a lane must
+thread) are where wars are won.
+
+> **Tuning.** `build_routes()` controls it: the land cost weights (how much
+> mountains/deserts repel roads, how much rivers attract them) and the
+> "nearest-K ports" count for how dense the sea network is.
+
+---
+
+## 13 · Worldbuilding Hooks
 
 - **Civilizational cradles:** the Moreishal, Pyrarim, and Breauvond river valleys
   (flood-fed agriculture); the Mediterranean west coasts (maritime trade).
@@ -392,7 +434,7 @@ same map always yields the same nations; **rename and re-flavor freely** — the
 
 ---
 
-## 13 · How This Atlas Was Built
+## 14 · How This Atlas Was Built
 
 Everything here is generated from [`world/source/world_source.jpg`](source/world_source.jpg)
 by [`build_world.py`](build_world.py):
@@ -405,10 +447,12 @@ by [`build_world.py`](build_world.py):
    ocean basins, mountain clusters) and **trace rivers** by steepest descent.
 4. **Grow nations** from habitability-weighted capital seeds by cost-based
    flood-fill, so borders settle onto mountains / deserts / coasts.
-5. **Render** the relief-shaded satellite map, orthographic globes, the political
-   map, and the biome / climate / elevation overlays.
-6. **Emit** `data/hexes.json`, `data/regions.json`, `data/nations.json`,
-   `data/world_meta.json`.
+5. **Connect them** with least-cost land roads and shortest-path sea lanes
+   between capitals/ports.
+6. **Render** the relief-shaded satellite map, orthographic globes, the political
+   & trade-route maps, and the biome / climate / elevation overlays.
+7. **Emit** `data/hexes.json`, `data/regions.json`, `data/nations.json`,
+   `data/routes.json`, `data/world_meta.json`.
 
 To regenerate after editing the map or the constants:
 

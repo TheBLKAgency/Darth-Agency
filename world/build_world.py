@@ -621,6 +621,130 @@ def build_nations(hexes, grid, regions, target=55):
                 frontier_hexes=len(land) - claimed)
 
 
+def build_routes(hexes, grid, regions, politics):
+    """Land roads (capital->neighbouring capital, least-cost over terrain, cheap
+    along rivers) and sea lanes (port->nearest ports over water)."""
+    import heapq
+    by_id = {h["id"]: h for h in hexes}
+    nations = politics["nations"]
+    if not nations:
+        return dict(ports=[], roads=[], sea_lanes=[], hubs=[])
+    river_hexes = set()
+    for rv in regions["rivers"]:
+        river_hexes.update(rv["path"])
+
+    def coastal_water(h):
+        for nc, nr in neighbors_flat_top(h["col"], h["row"]):
+            ni = grid.get((nc, nr))
+            if ni is not None and by_id[ni]["terrain"] == "water":
+                return ni
+        return None
+
+    cap_hex = {n["id"]: n["capital"]["hex_id"] for n in nations}
+
+    # least-cost path over LAND between two hexes (Dijkstra w/ prev pointers)
+    def land_cost(h):
+        c = 1.0 + 5.0 * h["elev"] + 4.0 * max(0, h["aridity"] - 0.4)
+        if h["id"] in river_hexes:
+            c *= 0.5
+        return c
+
+    def dijkstra(src, terrain, cost_fn):
+        dist = {src: 0.0}; prev = {}; pq = [(0.0, src)]
+        while pq:
+            d, u = heapq.heappop(pq)
+            if d > dist.get(u, 1e18):
+                continue
+            hu = by_id[u]
+            for nc, nr in neighbors_flat_top(hu["col"], hu["row"]):
+                ni = grid.get((nc, nr))
+                if ni is None or by_id[ni]["terrain"] != terrain:
+                    continue
+                nd = d + cost_fn(by_id[ni])
+                if nd < dist.get(ni, 1e18):
+                    dist[ni] = nd; prev[ni] = u
+                    heapq.heappush(pq, (nd, ni))
+        return dist, prev
+
+    def trace(prev, src, dst):
+        if dst not in prev and dst != src:
+            return None
+        path = [dst]
+        while path[-1] != src:
+            path.append(prev[path[-1]])
+        return path[::-1]
+
+    # --- land roads: one Dijkstra per capital, read off neighbour capitals ---
+    roads = []
+    seen = set()
+    for n in nations:
+        src = cap_hex[n["id"]]
+        dist, prev = dijkstra(src, "land", land_cost)
+        for b in n["borders"]:
+            key = tuple(sorted((n["id"], b)))
+            if key in seen:
+                continue
+            dst = cap_hex.get(b)
+            p = trace(prev, src, dst) if dst is not None else None
+            if p and len(p) > 1:
+                seen.add(key)
+                roads.append(dict(from_nation=n["id"], to_nation=b,
+                                  length_mi=round((len(p) - 1) * HEX_ACROSS_FLATS_MI),
+                                  path=p))
+
+    # --- ports + sea lanes ---
+    ports = []
+    sea_node = {}
+    for n in nations:
+        cap = by_id[cap_hex[n["id"]]]
+        w = coastal_water(cap)
+        if w is None:  # find nearest coastal land hex in the nation
+            best = None
+            for hid in n["hex_ids"]:
+                if coastal_water(by_id[hid]) is not None:
+                    best = hid; break
+            if best is None:
+                continue
+            cap = by_id[best]; w = coastal_water(cap)
+        sea_node[n["id"]] = w
+        ports.append(dict(nation=n["id"], hex_id=cap["id"],
+                          lon=cap["lon"], lat=cap["lat"]))
+
+    sea_lanes = []
+    seen_l = set()
+    port_ids = list(sea_node.keys())
+    for nid in port_ids:
+        dist, prev = dijkstra(sea_node[nid], "water", lambda h: 1.0)
+        # nearest few reachable ports by sea distance
+        cand = sorted(((dist.get(sea_node[o], 1e18), o) for o in port_ids if o != nid),
+                      key=lambda t: t[0])[:3]
+        for d, o in cand:
+            if d > 1e17:
+                continue
+            key = tuple(sorted((nid, o)))
+            if key in seen_l:
+                continue
+            p = trace(prev, sea_node[nid], sea_node[o])
+            if p and len(p) > 1:
+                seen_l.add(key)
+                sea_lanes.append(dict(from_nation=nid, to_nation=o,
+                                      length_mi=round((len(p) - 1) * HEX_ACROSS_FLATS_MI),
+                                      path=p))
+
+    # --- trade hubs: highest road+lane degree ---
+    deg = {}
+    for r in roads:
+        deg[r["from_nation"]] = deg.get(r["from_nation"], 0) + 1
+        deg[r["to_nation"]] = deg.get(r["to_nation"], 0) + 1
+    for l in sea_lanes:
+        deg[l["from_nation"]] = deg.get(l["from_nation"], 0) + 1
+        deg[l["to_nation"]] = deg.get(l["to_nation"], 0) + 1
+    nat_by_id = {n["id"]: n for n in nations}
+    hubs = [dict(nation=k, name=nat_by_id[k]["name"], degree=v)
+            for k, v in sorted(deg.items(), key=lambda kv: -kv[1])[:8]]
+    return dict(ports=ports, roads=roads, sea_lanes=sea_lanes, hubs=hubs)
+
+
 # --- rendering --------------------------------------------------------------
 def render_satellite(a, px):
     """Relief-shaded, color-graded 'satellite' version of the source map.
@@ -830,6 +954,58 @@ def render_political(hexes, grid, pol, W=2000, H=1000):
     img.save(os.path.join(RENDER, "political_map.png"), optimize=True)
 
 
+def render_routes(hexes, sat, routes, pol, W=2000, H=1000):
+    """Trade-network map: dimmed satellite base, land roads, sea lanes, hubs."""
+    from PIL import ImageDraw, ImageFont
+    by_id = {h["id"]: h for h in hexes}
+    base = Image.fromarray((np.clip(sat, 0, 1) * 255).astype(np.uint8)).resize((W, H))
+    base = Image.blend(base, Image.new("RGB", (W, H), (8, 16, 34)), 0.45)
+    dr = ImageDraw.Draw(base, "RGBA")
+
+    def xy(hid):
+        h = by_id[hid]
+        return ((h["lon"] + 180) / 360 * W, (90 - h["lat"]) / 180 * H)
+
+    def poly(path):
+        pts, last = [], None
+        for hid in path:
+            x, y = xy(hid)
+            if last is not None and abs(x - last) > W / 2:  # antimeridian wrap
+                pts = [(x, y)]
+            else:
+                pts.append((x, y))
+            last = x
+        return pts
+
+    for lane in routes["sea_lanes"]:           # sea lanes: dashed cyan
+        pts = poly(lane["path"])
+        for i in range(0, len(pts) - 1, 2):
+            dr.line([pts[i], pts[i + 1]], fill=(120, 210, 255, 200), width=2)
+    for road in routes["roads"]:               # land roads: solid amber
+        pts = poly(road["path"])
+        if len(pts) > 1:
+            dr.line(pts, fill=(255, 196, 92, 230), width=3, joint="curve")
+
+    fp = "/usr/share/fonts/truetype/dejavu/"
+    f = ImageFont.truetype(fp + "DejaVuSans-Bold.ttf", 15)
+    hub_ids = {h["nation"] for h in routes["hubs"]}
+    for p in routes["ports"]:
+        x, y = xy(p["hex_id"])
+        big = p["nation"] in hub_ids
+        r = 6 if big else 3
+        dr.ellipse([x - r, y - r, x + r, y + r],
+                   fill=(255, 230, 120) if big else (240, 240, 240),
+                   outline=(0, 0, 0))
+    nat_by = {n["id"]: n for n in pol["nations"]}
+    for hb in routes["hubs"]:
+        n = nat_by[hb["nation"]]; x, y = xy(n["capital"]["hex_id"])
+        t = n["name"].replace("the ", "")
+        for ox, oy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            dr.text((x + 8 + ox, y - 6 + oy), t, font=f, fill=(0, 0, 0))
+        dr.text((x + 8, y - 6), t, font=f, fill=(255, 244, 210))
+    base.save(os.path.join(RENDER, "routes_map.png"), optimize=True)
+
+
 def render_overlay(hexes, key, palette, fname, W=1200, H=600):
     """Low-res thematic raster (biome/climate/elevation) for the atlas."""
     img = np.zeros((H, W, 3), np.uint8)
@@ -866,6 +1042,10 @@ def main():
     print(f"nations={len(politics['nations'])} "
           f"claimed={politics['claimed_hexes']} frontier={politics['frontier_hexes']}")
 
+    routes = build_routes(hexes, grid, regions, politics)
+    print(f"routes: roads={len(routes['roads'])} sea_lanes={len(routes['sea_lanes'])} "
+          f"ports={len(routes['ports'])} hubs={len(routes['hubs'])}")
+
     meta = dict(
         name="Vethara",
         hex_across_flats_mi=HEX_ACROSS_FLATS_MI,
@@ -897,6 +1077,8 @@ def main():
         json.dump(regions, f, indent=2)
     with open(os.path.join(DATA, "nations.json"), "w") as f:
         json.dump(politics, f, indent=2)
+    with open(os.path.join(DATA, "routes.json"), "w") as f:
+        json.dump(routes, f, indent=2)
 
     sat = render_satellite(a, px)
     render_labeled(sat, regions)
@@ -935,6 +1117,7 @@ def main():
                    lambda h: CB[h["climate"]] if h["terrain"] == "land" else (30, 55, 95),
                    "climate_map.png")
     render_political(hexes, grid, politics)
+    render_routes(hexes, sat, routes, politics)
     print("renders written to", RENDER)
 
 

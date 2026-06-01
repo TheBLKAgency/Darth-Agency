@@ -73,6 +73,7 @@
       <label class="chk"><input type="checkbox" id="grid"> Hex grid lines</label>
       <label class="chk"><input type="checkbox" id="labels" checked> Region labels</label>
       <label class="chk"><input type="checkbox" id="rivers" checked> Rivers</label>
+      <label class="chk"><input type="checkbox" id="routes"> Trade routes (roads & sea lanes)</label>
       <label class="chk"><input type="checkbox" id="spin" checked> Auto-spin (globe)</label>
     </div>
     <div class="sec">
@@ -102,9 +103,9 @@ const CLIMATE_COLORS = {
   temperate:"#5ab46e", subtropical:"#dcc86e", tropical:"#e6a050", equatorial:"#d25a46"
 };
 const EMBED = window.VETHARA_EMBED || null;  // set by the standalone build
-let META, HEXES, REGIONS, NATIONS, natById={}, colBuckets={}, byId={};
+let META, HEXES, REGIONS, NATIONS, ROUTES, natById={}, colBuckets={}, byId={};
 let mode="satellite", proj="flat";
-let showGrid=false, showLabels=true, showRivers=true, autoSpin=true;
+let showGrid=false, showLabels=true, showRivers=true, showRoutes=false, autoSpin=true;
 let sat=new Image(), satReady=false;
 const cv=document.getElementById("cv"), ctx=cv.getContext("2d");
 const tip=document.getElementById("tip");
@@ -166,8 +167,31 @@ function draw(){
     }
   }
   if(showRivers && REGIONS) drawRivers();
+  if(showRoutes && ROUTES) drawRoutes();
   if(showLabels && REGIONS) drawLabels();
   if(selected) highlight(selected);
+}
+function polyScreen(path){
+  const pts=[]; let last=null;
+  for(const id of path){ const h=byId[id]; let [wx,wy]=lonlatToWorld(h.lon,h.lat); const [sx,sy]=worldToScreen(wx,wy);
+    if(last!==null && Math.abs(sx-last)>cv.width*0.6){ pts.push(null); } pts.push([sx,sy]); last=sx; }
+  return pts;
+}
+function drawPath(path,style){
+  const pts=polyScreen(path); ctx.beginPath(); let started=false;
+  for(const p of pts){ if(p===null){started=false;continue;} if(!started){ctx.moveTo(p[0],p[1]);started=true;} else ctx.lineTo(p[0],p[1]); }
+  Object.assign(ctx,style); ctx.stroke();
+}
+function drawRoutes(){
+  ctx.setLineDash([6,5]);
+  ROUTES.sea_lanes.forEach(l=>drawPath(l.path,{strokeStyle:"rgba(120,210,255,.85)",lineWidth:Math.max(1,1.4*scale)}));
+  ctx.setLineDash([]);
+  ROUTES.roads.forEach(r=>drawPath(r.path,{strokeStyle:"rgba(255,196,92,.95)",lineWidth:Math.max(1.2,2*scale)}));
+  // ports
+  const hubIds=new Set(ROUTES.hubs.map(h=>h.nation));
+  ROUTES.ports.forEach(p=>{ const [wx,wy]=lonlatToWorld(p.lon,p.lat); const [sx,sy]=worldToScreen(wx,wy);
+    const big=hubIds.has(p.nation); ctx.fillStyle=big?"#ffe678":"#eee"; ctx.strokeStyle="#000"; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.arc(sx,sy,big?4:2.5,0,7); ctx.fill(); ctx.stroke(); });
 }
 function drawRivers(){
   ctx.strokeStyle="rgba(90,180,255,.9)"; ctx.lineWidth=Math.max(1,1.6*scale);
@@ -328,16 +352,18 @@ document.querySelectorAll(".proj").forEach(b=>b.onclick=()=>{
 document.getElementById("grid").onchange=e=>{showGrid=e.target.checked;draw();};
 document.getElementById("labels").onchange=e=>{showLabels=e.target.checked;draw();};
 document.getElementById("rivers").onchange=e=>{showRivers=e.target.checked;draw();};
+document.getElementById("routes").onchange=e=>{showRoutes=e.target.checked;draw();};
 document.getElementById("spin").onchange=e=>{autoSpin=e.target.checked;};
 
 async function load(){
-  const [hx,rg,nt]= EMBED ? [EMBED.hexes, EMBED.regions, EMBED.nations]
+  const [hx,rg,nt,ro]= EMBED ? [EMBED.hexes, EMBED.regions, EMBED.nations, EMBED.routes]
     : await Promise.all([
         fetch("../data/hexes.json").then(r=>r.json()),
         fetch("../data/regions.json").then(r=>r.json()),
-        fetch("../data/nations.json").then(r=>r.json())
+        fetch("../data/nations.json").then(r=>r.json()),
+        fetch("../data/routes.json").then(r=>r.json())
       ]);
-  META=hx.meta; HEXES=hx.hexes; REGIONS=rg; NATIONS=nt.nations;
+  META=hx.meta; HEXES=hx.hexes; REGIONS=rg; NATIONS=nt.nations; ROUTES=ro;
   NATIONS.forEach(n=>natById[n.id]=n);
   HEXES.forEach(h=>{ byId[h.id]=h; (colBuckets[h.col]=colBuckets[h.col]||[]).push(h); });
   HS=(BW/META.grid_cols)/1.5;
