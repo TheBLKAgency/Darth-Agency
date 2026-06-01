@@ -95,13 +95,18 @@ def classify_pixels(a):
             lab[small] = 0 if mask is land else 1
     ice, land, water = (lab == 2), (lab == 1), (lab == 0)
 
-    # Elevation proxy on land = continentality (distance from coast) blended
-    # with "aridity/redness" so the tan-brown interior highlands read highest.
-    redness = np.clip((r - b) * 2.0 + (0.70 - val) * 1.2, 0, 1)
+    # Continentality = normalized distance from the nearest coast (0 coast..1 deep
+    # interior). Drives rain-shadow aridity AND adds slope so rivers flow seaward.
     cont = ndimage.distance_transform_edt(land)
     if land.any():
         cont = cont / max(np.percentile(cont[land], 97), 1e-6)
-    elev = np.where(land, 0.10 + 0.55 * np.clip(cont, 0, 1) + 0.45 * redness, 0.0)
+    cont = np.clip(cont, 0, 1)
+
+    # Relief (true mountains) from the art: dark, red/brown land reads as high.
+    relief = np.clip((r - b) * 2.2 + (0.72 - val) * 1.4, 0, 1)
+    # Elevation = mostly relief (so ranges stay meaningful) + a little
+    # continentality (so interior watersheds drain outward).
+    elev = np.where(land, 0.10 + 0.62 * relief + 0.28 * cont, 0.0)
     elev = ndimage.gaussian_filter(elev * land, 2.0)
     if land.any():
         lo, hi = np.percentile(elev[land], [4, 99])
@@ -112,7 +117,8 @@ def classify_pixels(a):
     if water.any():
         depth = np.clip(depth / np.percentile(depth[water], 96), 0, 1)
     return dict(hue=hue, sat=sat, val=val, ice=ice, water=water, land=land,
-                elev=elev.astype(np.float32), depth=depth.astype(np.float32))
+                elev=elev.astype(np.float32), depth=depth.astype(np.float32),
+                cont=cont.astype(np.float32))
 
 
 def climate_band(lat):
@@ -126,32 +132,48 @@ def climate_band(lat):
     return "equatorial"
 
 
-def biome_for(is_land, is_ice, lat, elev, greenness, dryness, depth):
+def biome_for(is_land, is_ice, lat, elev, greenness, aridity, depth):
+    """Biome from latitude band x elevation x aridity.
+
+    Aridity (0 wet .. 1 desert) is computed in build_hexes from greenness, the
+    subtropical high-pressure belt, and continentality (rain-shadow interiors).
+    Mountains are only the genuinely high, *non-arid* peaks; high+dry interiors
+    are treated as desert/steppe (cold desert at altitude) rather than alpine.
+    """
     if not is_land:
         if is_ice: return "Sea Ice"
         return "Coastal Waters" if depth < 0.18 else "Open Ocean"
     band = climate_band(lat)
     if is_ice or band == "polar":
         return "Glacier / Ice Cap" if elev > 0.6 else "Polar Desert"
-    if elev > 0.78:
+    # Genuine alpine/montane: high AND not bone-dry (dry highlands fall through
+    # to the desert/steppe rules below so the arid interiors read as desert).
+    if elev > 0.80 and aridity < 0.6:
         return "Alpine / High Mountain"
-    if elev > 0.58:
+    if elev > 0.60 and aridity < 0.5:
         return "Montane Highlands"
     if band == "subpolar":
+        if aridity > 0.6: return "Cold Desert / Steppe"
         return "Tundra" if greenness < 0.45 else "Boreal Forest (Taiga)"
     if band == "cool_temperate":
-        if dryness > 0.55: return "Temperate Grassland / Steppe"
+        if aridity > 0.7: return "Cold Desert / Steppe"
+        if aridity > 0.5: return "Temperate Grassland / Steppe"
         return "Boreal Forest (Taiga)" if greenness > 0.6 else "Temperate Forest"
     if band == "temperate":
-        if dryness > 0.6: return "Temperate Grassland / Steppe"
+        if aridity > 0.72: return "Cold Desert / Steppe"
+        if aridity > 0.48: return "Temperate Grassland / Steppe"
         return "Temperate Forest"
     if band == "subtropical":
-        if dryness > 0.55: return "Hot Desert"
-        return "Mediterranean Scrub" if greenness < 0.6 else "Subtropical Forest"
+        if aridity > 0.55: return "Hot Desert"
+        if aridity > 0.4: return "Mediterranean Scrub"
+        return "Subtropical Forest"
     if band == "tropical":
-        return "Tropical Savanna" if dryness > 0.5 else "Tropical Seasonal Forest"
+        if aridity > 0.62: return "Hot Desert"
+        if aridity > 0.4: return "Tropical Savanna"
+        return "Tropical Seasonal Forest"
     # equatorial
-    return "Tropical Rainforest" if greenness > 0.45 else "Tropical Wet Plains"
+    if aridity > 0.6: return "Tropical Savanna"
+    return "Tropical Rainforest" if greenness > 0.4 else "Tropical Wet Plains"
 
 
 def build_hexes(a, px):
@@ -182,14 +204,25 @@ def build_hexes(a, px):
             is_land = water_frac < 0.5 and not is_ice
             elev = float(px["elev"][y0:y1, x0:x1].mean())
             depth = float(px["depth"][y0:y1, x0:x1].mean())
+            cont = float(px["cont"][y0:y1, x0:x1].mean())
 
             lon = cx_frac * 360.0 - 180.0
-            lat = 90.0 - cy_frac * (H / W) * 180.0 * (W / H)  # = 90 - cy_frac*180
             lat = 90.0 - (py / H) * 180.0
+            al = abs(lat)
 
             greenness = float(np.clip((patch[..., 1] - patch[..., 0]) * 2 + 0.4, 0, 1).mean())
-            dryness = float(np.clip((mh < 0.18) * (ms) * 2 + (1 - greenness) * 0.4, 0, 1))
-            biome = biome_for(is_land, is_ice, lat, elev, greenness, dryness, depth)
+            # Aridity model: dry where the art is un-green, amplified by the
+            # subtropical high-pressure belt (~15-35 deg) and by continentality
+            # (deep interiors sit in rain shadow). Wetter at the equator & coasts.
+            belt = math.exp(-((al - 25.0) / 12.0) ** 2)          # subtropical deserts
+            equ_wet = math.exp(-(al / 9.0) ** 2)                 # rainy equator
+            aridity = (0.55 * (1 - greenness)
+                       + 0.30 * belt
+                       + 0.30 * cont
+                       - 0.25 * equ_wet
+                       - 0.20 * (1 - cont))                      # coasts get sea moisture
+            aridity = float(np.clip(aridity, 0, 1))
+            biome = biome_for(is_land, is_ice, lat, elev, greenness, aridity, depth)
             idx = len(hexes)
             grid[(c, r)] = idx
             hexes.append(dict(
@@ -198,7 +231,7 @@ def build_hexes(a, px):
                 terrain=("ice" if is_ice else "land" if is_land else "water"),
                 elev=round(elev, 3), depth=round(depth, 3),
                 climate=climate_band(lat), biome=biome,
-                greenness=round(greenness, 3), dryness=round(dryness, 3),
+                greenness=round(greenness, 3), aridity=round(aridity, 3),
             ))
     return hexes, grid, rows
 
@@ -372,6 +405,222 @@ def build_regions(hexes, grid):
     return dict(continents=continents, oceans=oceans, ranges=ranges, rivers=rivers)
 
 
+# --- political geography ----------------------------------------------------
+# A nation's culture/economy is read off the land it holds. (dominant biome
+# family) -> (archetype, government words, suitable polity titles).
+WET_FOREST = {"Temperate Forest", "Subtropical Forest", "Boreal Forest (Taiga)"}
+CULTURES = [
+    (lambda b, lat, e: b in ("Hot Desert",),
+     "Desert caravan realm", ["Sultanate", "Emirate", "Caliphate", "Oasis League"]),
+    (lambda b, lat, e: b in ("Cold Desert / Steppe", "Temperate Grassland / Steppe"),
+     "Horse-nomad people of the steppe", ["Khanate", "Horde", "Confederation"]),
+    (lambda b, lat, e: b in ("Tropical Savanna",),
+     "Pastoral chiefdoms", ["Chiefdom", "Kingdom", "Confederacy"]),
+    (lambda b, lat, e: b in ("Tropical Rainforest", "Tropical Seasonal Forest",
+                             "Tropical Wet Plains"),
+     "Jungle river city-states", ["City-States", "Kingdom", "Dominion"]),
+    (lambda b, lat, e: b in ("Mediterranean Scrub",),
+     "Maritime merchant culture", ["Republic", "Free Cities", "Hegemony"]),
+    (lambda b, lat, e: e > 0.55,
+     "Highland clans", ["Mountain Clans", "Princedoms", "Kingdom"]),
+    (lambda b, lat, e: b in ("Tundra", "Polar Desert", "Glacier / Ice Cap"),
+     "Reindeer-herders & whalers of the cold", ["Clans", "Jarldom", "Free Folk"]),
+    (lambda b, lat, e: b in ("Boreal Forest (Taiga)",),
+     "Boreal timber & fur folk", ["Kingdom", "Jarldom", "League"]),
+    (lambda b, lat, e: True,
+     "Temperate farming realm", ["Kingdom", "Empire", "Duchy", "Republic"]),
+]
+_NAT_PRE = _PRE + ["Vor", "Ash", "Tor", "Cre", "Ish", "Bael", "Cor", "Dun",
+                   "Fen", "Grim", "Hol", "Ker", "Lan", "Mest", "Oren", "Per"]
+
+
+def _nation_name(seed, polity):
+    rng = np.random.default_rng(abs(seed) % (2**32))
+    n = _NAT_PRE[rng.integers(len(_NAT_PRE))] + _MID[rng.integers(len(_MID))] + \
+        _SUF[rng.integers(len(_SUF))]
+    n = n[0].upper() + n[1:]
+    # title forms: "Kingdom of N", "N Khanate", "Republic of N"
+    if polity in ("Khanate", "Horde", "Republic", "Empire", "Duchy", "Sultanate",
+                  "Emirate", "Caliphate", "Jarldom", "Princedoms", "Chiefdom"):
+        form = rng.integers(2)
+        return f"{polity} of {n}" if form else f"the {n} {polity}"
+    return f"the {n} {polity}"
+
+
+def _hsv_rgb(h, s, v):
+    import colorsys
+    return tuple(int(c * 255) for c in colorsys.hsv_to_rgb(h, s, v))
+
+
+def build_nations(hexes, grid, regions, target=55):
+    """Grow contiguous nations from habitability-weighted seeds via cost-based
+    flood-fill, so borders settle onto mountains / deserts / coasts."""
+    import heapq
+    by_id = {h["id"]: h for h in hexes}
+    land = [h for h in hexes if h["terrain"] == "land"]
+    cont_of = {}
+    for c in regions["continents"]:
+        for hid in c.get("hex_ids", []):
+            cont_of[hid] = c["id"]
+    river_hexes = set()
+    for rv in regions["rivers"]:
+        river_hexes.update(rv["path"])
+
+    def is_coastal(h):
+        return any(grid.get((nc, nr)) is not None and
+                   by_id[grid[(nc, nr)]]["terrain"] == "water"
+                   for nc, nr in neighbors_flat_top(h["col"], h["row"]))
+
+    # habitability 0..1: lowlands, moderate moisture, coast & river bonuses
+    def hab(h):
+        s = 0.5
+        s -= 0.5 * h["elev"]
+        s -= 0.4 * max(0, h["aridity"] - 0.45)
+        if h["biome"] in WET_FOREST or "Forest" in h["biome"]:
+            s += 0.2
+        if "Grassland" in h["biome"] or "Savanna" in h["biome"]:
+            s += 0.15
+        if h["biome"] in ("Polar Desert", "Glacier / Ice Cap", "Tundra",
+                          "Alpine / High Mountain"):
+            s -= 0.3
+        s += 0.15 if h["climate"] in ("temperate", "subtropical", "tropical") else 0
+        if is_coastal(h):
+            s += 0.18
+        if h["id"] in river_hexes:
+            s += 0.22
+        return s
+    for h in land:
+        h["_hab"] = hab(h)
+
+    # place seeds: greedy by habitability with min spacing on the same continent
+    seeds = []
+    dmin_deg = 6.0
+    for h in sorted(land, key=lambda x: -x["_hab"]):
+        if h["_hab"] < 0.15:
+            break
+        ci = cont_of.get(h["id"])
+        ok = True
+        for s in seeds:
+            if cont_of.get(s["id"]) != ci:
+                continue
+            dlon = ((h["lon"] - s["lon"] + 540) % 360) - 180
+            dlat = h["lat"] - s["lat"]
+            if (dlon * math.cos(math.radians(h["lat"]))) ** 2 + dlat * dlat < dmin_deg ** 2:
+                ok = False
+                break
+        if ok:
+            seeds.append(h)
+        if len(seeds) >= target:
+            break
+
+    # multi-source Dijkstra; cost to enter a hex rises with elevation & aridity
+    owner = {}
+    cost = {}
+    pq = []
+    for i, s in enumerate(seeds):
+        owner[s["id"]] = i
+        cost[s["id"]] = 0.0
+        heapq.heappush(pq, (0.0, s["id"]))
+
+    def enter_cost(h):
+        return 1.0 + 4.0 * h["elev"] + 3.0 * max(0, h["aridity"] - 0.4)
+
+    CAP = 60.0  # beyond this, land is unclaimed frontier/wilderness
+    while pq:
+        d, hid = heapq.heappop(pq)
+        if d > cost.get(hid, 1e9):
+            continue
+        h = by_id[hid]
+        for nc, nr in neighbors_flat_top(h["col"], h["row"]):
+            ni = grid.get((nc, nr))
+            if ni is None:
+                continue
+            nh = by_id[ni]
+            if nh["terrain"] != "land":
+                continue
+            nd = d + enter_cost(nh)
+            if nd < cost.get(ni, 1e9) and nd <= CAP:
+                cost[ni] = nd
+                owner[ni] = owner[hid]
+                heapq.heappush(pq, (nd, ni))
+
+    # assemble nations
+    members = {}
+    for hid, o in owner.items():
+        members.setdefault(o, []).append(by_id[hid])
+    nations = []
+    palette_n = max(len(members), 1)
+    for k, (o, mem) in enumerate(sorted(members.items(), key=lambda kv: -len(kv[1]))):
+        if len(mem) < 3:
+            for h in mem:
+                owner.pop(h["id"], None)
+            continue
+        biomes = {}
+        for h in mem:
+            biomes[h["biome"]] = biomes.get(h["biome"], 0) + 1
+        dom_biome = max(biomes, key=biomes.get)
+        mean_elev = sum(h["elev"] for h in mem) / len(mem)
+        clat = sum(h["lat"] for h in mem) / len(mem)
+        # culture
+        arch, polities = "Temperate farming realm", ["Kingdom"]
+        for pred, a, ps in CULTURES:
+            if pred(dom_biome, clat, mean_elev):
+                arch, polities = a, ps
+                break
+        rng = np.random.default_rng((o + 1) * 2654435761 % (2**32))
+        polity = polities[rng.integers(len(polities))]
+        # capital: best habitability, prefer coast & river
+        cap = max(mem, key=lambda h: h["_hab"]
+                  + (0.3 if h["id"] in river_hexes else 0)
+                  + (0.2 if is_coastal(h) else 0))
+        coastal = any(is_coastal(h) for h in mem)
+        lons = [h["lon"] for h in mem]; lats = [h["lat"] for h in mem]
+        nid = k
+        nations.append(dict(
+            id=nid,
+            name=_nation_name((o + 1) * 7919, polity),
+            polity=polity, culture=arch,
+            hex_count=len(mem), area_mi2=round(len(mem) * HEX_AREA_MI2),
+            capital=dict(lon=cap["lon"], lat=cap["lat"], hex_id=cap["id"]),
+            dominant_biome=dom_biome,
+            climate=climate_band(clat),
+            mean_elevation=round(mean_elev, 3),
+            coastal=coastal, landlocked=not coastal,
+            centroid=dict(lon=round(sum(lons) / len(lons), 2),
+                          lat=round(sum(lats) / len(lats), 2)),
+            color="#%02x%02x%02x" % _hsv_rgb((k * 0.61803398875) % 1.0,
+                                             0.45 + 0.2 * (k % 3) / 2,
+                                             0.85 - 0.12 * (k % 2)),
+            hex_ids=[h["id"] for h in mem],
+        ))
+        for h in mem:
+            h["nation"] = nid
+
+    # neighbours (h["nation"] already holds the final sorted nation id)
+    adj = {nat["id"]: set() for nat in nations}
+    for h in land:
+        a_n = h.get("nation")
+        if a_n is None:
+            continue
+        for nc, nr in neighbors_flat_top(h["col"], h["row"]):
+            ni = grid.get((nc, nr))
+            if ni is None:
+                continue
+            b_n = by_id[ni].get("nation")
+            if b_n is not None and b_n != a_n:
+                adj[a_n].add(b_n)
+    for nat in nations:
+        nat["borders"] = sorted(adj[nat["id"]])
+
+    for h in land:
+        h.setdefault("nation", None)  # unclaimed frontier
+    claimed = sum(1 for h in land if h["nation"] is not None)
+    for h in hexes:
+        h.pop("_hab", None)
+    return dict(nations=nations, claimed_hexes=claimed,
+                frontier_hexes=len(land) - claimed)
+
+
 # --- rendering --------------------------------------------------------------
 def render_satellite(a, px):
     """Relief-shaded, color-graded 'satellite' version of the source map.
@@ -510,6 +759,77 @@ def render_labeled(sat, regions):
         os.path.join(RENDER, "atlas_labeled.png"), optimize=True)
 
 
+def render_political(hexes, grid, pol, W=2000, H=1000):
+    """Equirect political map: nation-filled hexes, borders, capitals, labels.
+    Doubles as the texture for the web globe's 'political' view."""
+    from PIL import ImageDraw, ImageFont
+    by_id = {h["id"]: h for h in hexes}
+    colors = {n["id"]: tuple(int(n["color"][i:i + 2], 16) for i in (1, 3, 5))
+              for n in pol["nations"]}
+    img = Image.new("RGB", (W, H), (10, 22, 44))
+    dr = ImageDraw.Draw(img)
+    s = (W / COLS) / 1.5  # hex edge in px
+
+    def xy(lon, lat):
+        return ((lon + 180) / 360 * W, (90 - lat) / 180 * H)
+
+    def poly(cx, cy):
+        return [(cx + s * math.cos(math.radians(60 * i)),
+                 cy + s * math.sin(math.radians(60 * i))) for i in range(6)]
+
+    for h in hexes:
+        cx, cy = xy(h["lon"], h["lat"])
+        if h["terrain"] == "water":
+            continue
+        if h["terrain"] == "ice":
+            dr.polygon(poly(cx, cy), fill=(225, 232, 244))
+            continue
+        nat = h.get("nation")
+        col = colors.get(nat, (70, 78, 70)) if nat is not None else (74, 86, 72)
+        dr.polygon(poly(cx, cy), fill=col)
+
+    # borders: short perpendicular tick at the midpoint of each differing edge
+    for h in hexes:
+        if h.get("nation") is None and h["terrain"] != "land":
+            continue
+        a = h.get("nation")
+        cx, cy = xy(h["lon"], h["lat"])
+        for nc, nr in neighbors_flat_top(h["col"], h["row"]):
+            ni = grid.get((nc, nr))
+            if ni is None:
+                continue
+            nh = by_id[ni]
+            b = nh.get("nation")
+            if nh["terrain"] == "land" and a is not None and b != a and h["id"] < ni:
+                nx, ny = xy(nh["lon"], nh["lat"])
+                if abs(nx - cx) > W / 2:  # wrap guard
+                    continue
+                mx, my = (cx + nx) / 2, (cy + ny) / 2
+                dx, dy = nx - cx, ny - cy
+                L = math.hypot(dx, dy) or 1
+                px_, py_ = -dy / L * s, dx / L * s
+                dr.line([(mx - px_, my - py_), (mx + px_, my + py_)],
+                        fill=(20, 20, 28), width=2)
+
+    # capitals + labels
+    fp = "/usr/share/fonts/truetype/dejavu/"
+    f = ImageFont.truetype(fp + "DejaVuSans-Bold.ttf", 15)
+    for n in sorted(pol["nations"], key=lambda x: -x["hex_count"]):
+        cx, cy = xy(n["capital"]["lon"], n["capital"]["lat"])
+        dr.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=(255, 255, 255),
+                   outline=(0, 0, 0))
+        dr.line([cx - 6, cy, cx + 6, cy], fill=(0, 0, 0))
+        if n["hex_count"] >= 18:
+            lx, ly = xy(n["centroid"]["lon"], n["centroid"]["lat"])
+            t = n["name"]
+            bb = dr.textbbox((0, 0), t, font=f)
+            lx -= (bb[2] - bb[0]) / 2
+            for ox, oy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                dr.text((lx + ox, ly + oy), t, font=f, fill=(0, 0, 0))
+            dr.text((lx, ly), t, font=f, fill=(255, 250, 235))
+    img.save(os.path.join(RENDER, "political_map.png"), optimize=True)
+
+
 def render_overlay(hexes, key, palette, fname, W=1200, H=600):
     """Low-res thematic raster (biome/climate/elevation) for the atlas."""
     img = np.zeros((H, W, 3), np.uint8)
@@ -542,6 +862,10 @@ def main():
     print(f"continents={len(regions['continents'])} oceans={len(regions['oceans'])} "
           f"ranges={len(regions['ranges'])} rivers={len(regions['rivers'])}")
 
+    politics = build_nations(hexes, grid, regions)
+    print(f"nations={len(politics['nations'])} "
+          f"claimed={politics['claimed_hexes']} frontier={politics['frontier_hexes']}")
+
     meta = dict(
         name="Vethara",
         hex_across_flats_mi=HEX_ACROSS_FLATS_MI,
@@ -561,6 +885,7 @@ def main():
         land_fraction=round(tcount.get("land", 0) / len(hexes), 3),
         water_fraction=round(tcount.get("water", 0) / len(hexes), 3),
         ice_fraction=round(tcount.get("ice", 0) / len(hexes), 3),
+        nation_count=len(politics["nations"]),
     )
 
     with open(os.path.join(DATA, "world_meta.json"), "w") as f:
@@ -570,6 +895,8 @@ def main():
         json.dump(dict(meta=meta, hexes=hexes), f, separators=(",", ":"))
     with open(os.path.join(DATA, "regions.json"), "w") as f:
         json.dump(regions, f, indent=2)
+    with open(os.path.join(DATA, "nations.json"), "w") as f:
+        json.dump(politics, f, indent=2)
 
     sat = render_satellite(a, px)
     render_labeled(sat, regions)
@@ -586,7 +913,8 @@ def main():
         "Boreal Forest (Taiga)": (40, 90, 70), "Temperate Forest": (40, 120, 55),
         "Temperate Grassland / Steppe": (170, 180, 90),
         "Mediterranean Scrub": (180, 160, 80), "Subtropical Forest": (60, 140, 70),
-        "Hot Desert": (220, 195, 120), "Tropical Savanna": (190, 175, 90),
+        "Hot Desert": (220, 195, 120), "Cold Desert / Steppe": (200, 180, 140),
+        "Tropical Savanna": (190, 175, 90),
         "Tropical Seasonal Forest": (70, 150, 60), "Tropical Rainforest": (20, 100, 40),
         "Tropical Wet Plains": (90, 160, 80), "Montane Highlands": (130, 110, 90),
         "Alpine / High Mountain": (210, 210, 215),
@@ -606,6 +934,7 @@ def main():
     render_overlay(hexes, "climate",
                    lambda h: CB[h["climate"]] if h["terrain"] == "land" else (30, 55, 95),
                    "climate_map.png")
+    render_political(hexes, grid, politics)
     print("renders written to", RENDER)
 
 

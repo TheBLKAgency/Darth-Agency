@@ -263,26 +263,29 @@ Per-hex biomes (latitude band × elevation × source greenness/aridity):
 
 | Biome | Area (mi²) | Share of land |
 |---|---:|---:|
-| Boreal Forest (Taiga) | 17,585,440 | 22% |
-| Temperate Forest | 15,222,816 | 19% |
-| Montane Highlands | 10,255,936 | 13% |
-| Subtropical Forest | 9,101,472 | 11% |
-| Alpine / High Mountain | 7,450,320 | 9% |
-| Tropical Rainforest | 6,282,432 | 8% |
-| Tropical Seasonal Forest | 6,067,648 | 7% |
-| Polar Desert | 4,228,560 | 5% |
-| Glacier / Ice Cap | 1,785,392 | 2% |
-| Mediterranean Scrub | 1,745,120 | 2% |
-| Tropical Savanna | 483,264 | <1% |
-| Hot Desert | 362,448 | <1% |
-| Temperate Grassland / Steppe | 362,448 | <1% |
-| Tundra | 80,544 | <1% |
+| Boreal Forest (Taiga) | 17,880,768 | 22% |
+| Temperate Forest | 15,813,472 | 19% |
+| Montane Highlands | 9,235,712 | 11% |
+| Subtropical Forest | 7,879,888 | 10% |
+| Tropical Rainforest | 6,577,760 | 8% |
+| Tropical Seasonal Forest | 5,919,984 | 7% |
+| Polar Desert | 4,389,648 | 5% |
+| Alpine / High Mountain | 3,449,968 | 4% |
+| Hot Desert | 2,872,736 | 4% |
+| Mediterranean Scrub | 2,725,072 | 3% |
+| Temperate Grassland / Steppe | 1,959,904 | 2% |
+| Glacier / Ice Cap | 1,624,304 | 2% |
+| Tropical Savanna | 818,864 | 1% |
+| Tropical Wet Plains / Tundra / Cold Steppe | ~295,000 | <1% |
 
 Vethara reads as a **green, forested, water-rich world** — boreal and temperate
-forests alone cover 41% of the land. The arid zones the source art shows as tan
-interior highlands are classified here as **montane highlands and steppe** rather
-than true sand desert; if you want larger Sahara-scale deserts, that's a one-line
-tweak to the aridity threshold in `biome_for()`.
+forests alone cover 41% of the land. Aridity is modeled from the source greenness
+plus two physical drivers: the **subtropical high-pressure belt** (~15–35°) and
+**continentality** (deep interiors in rain shadow). That puts the **hot deserts,
+Mediterranean scrub, and steppe** where they belong — the subtropical interiors
+and the lee of the great ranges — for **~10% arid land** in total. Want a harsher,
+Dune-like world? The aridity weights and biome thresholds are a few tunable
+numbers in `classify_pixels()` / `biome_for()`.
 
 **Ecological regions to play with:**
 - **The Great Taiga** (northern continents) — timber, fur, amber, reindeer-herder
@@ -312,7 +315,66 @@ want buried under a mile of ice.
 
 ---
 
-## 11 · Worldbuilding Hooks
+## 11 · Political Geography — the Nations of Vethara
+
+Forty-six **nations** are generated on top of the physical geography. They are
+grown from habitability-weighted **capital seeds** (favoring lowlands, rivers,
+coasts, and temperate–tropical climates) by a **cost-based flood-fill**: it is
+cheap to expand across fertile lowland and expensive to push over mountains and
+deserts, so **borders settle naturally onto ranges, drylands, and coastlines** —
+exactly where real frontiers tend to fall. About **95% of the land** is claimed;
+the remaining **~5%** (deep desert, high mountain, polar waste) stays **unclaimed
+frontier**.
+
+![Political map](render/political_map.png)
+
+| | |
+|---|---:|
+| Nations | **46** |
+| Claimed land hexes | 5,776 (~77.5M mi²) |
+| Frontier / wilderness hexes | 291 |
+| Coastal powers | 46 |
+
+**Cultures, read from the land each nation holds:**
+
+| Culture | Nations | Where |
+|---|---:|---|
+| Temperate farming realms | 24 | the well-watered mid-latitudes — the agrarian heartlands |
+| Boreal timber & fur folk | 9 | the northern taiga; long winters, longships, furs |
+| Jungle river city-states | 9 | Morivek's tropical north & equatorial coasts |
+| Highland clans | 2 | the high massifs — fortress kingdoms |
+| Desert caravan realms | 2 | the subtropical drylands — oasis & caravan powers |
+
+**The great powers (by area):**
+
+| Nation | Area (mi²) | Government | Heartland |
+|---|---:|---|---|
+| The Dornyareth Kingdom | 6,255,402 | Kingdom | Boreal north |
+| The Tesidane Kingdom | 4,201,590 | Kingdom | Boreal north |
+| The Grimamar Duchy | 4,040,507 | Duchy | Temperate forest |
+| Republic of Ishaereach | 3,933,118 | Republic | Temperate forest |
+| The Nimautane Mountain Clans | 3,866,000 | Mountain Clans | Highland |
+| The Eldirim Kingdom | 3,839,153 | Kingdom | Boreal north |
+| The Dunyaholt Kingdom | 3,355,903 | Kingdom | Tropical rainforest |
+| The Lyraugard Duchy | 3,302,208 | Duchy | Subtropical forest |
+
+The full roster — every nation's capital coordinates, dominant biome, climate,
+mean elevation, coastal/landlocked status, color, neighbors, and complete hex
+membership — lives in [`data/nations.json`](data/nations.json). Each land hex in
+`hexes.json` also carries its `nation` id (or `null` for frontier), so you can
+query "who owns this hex" directly. Because the generator is deterministic, the
+same map always yields the same nations; **rename and re-flavor freely** — the
+*shapes* and *border logic* are the durable part.
+
+> **Tuning the politics.** `build_nations()` exposes the levers: `target` (how
+> many nations to seed), `dmin_deg` (minimum spacing → bigger vs. smaller
+> states), and `CAP` (how far a nation can project power before land becomes
+> frontier). Drop `CAP` for a fragmented, frontier-heavy world; raise `target`
+> for a crowded patchwork of small states.
+
+---
+
+## 12 · Worldbuilding Hooks
 
 - **Civilizational cradles:** the Moreishal, Pyrarim, and Breauvond river valleys
   (flood-fed agriculture); the Mediterranean west coasts (maritime trade).
@@ -330,7 +392,7 @@ want buried under a mile of ice.
 
 ---
 
-## 12 · How This Atlas Was Built
+## 13 · How This Atlas Was Built
 
 Everything here is generated from [`world/source/world_source.jpg`](source/world_source.jpg)
 by [`build_world.py`](build_world.py):
@@ -338,12 +400,15 @@ by [`build_world.py`](build_world.py):
 1. **Classify** every pixel into ocean / land / ice by color (the source ocean is
    cyan-blue, land green-to-tan, caps near-white).
 2. **Overlay** the 200-column flat-top hex grid and sample each hex's terrain,
-   elevation index, latitude-climate band, and biome.
+   elevation index, latitude-climate band, aridity, and biome.
 3. **Detect regions** as connected components on the wrapped grid (continents,
    ocean basins, mountain clusters) and **trace rivers** by steepest descent.
-4. **Render** the relief-shaded satellite map, orthographic globes, and the
-   biome / climate / elevation overlays.
-5. **Emit** `data/hexes.json`, `data/regions.json`, `data/world_meta.json`.
+4. **Grow nations** from habitability-weighted capital seeds by cost-based
+   flood-fill, so borders settle onto mountains / deserts / coasts.
+5. **Render** the relief-shaded satellite map, orthographic globes, the political
+   map, and the biome / climate / elevation overlays.
+6. **Emit** `data/hexes.json`, `data/regions.json`, `data/nations.json`,
+   `data/world_meta.json`.
 
 To regenerate after editing the map or the constants:
 
@@ -352,6 +417,10 @@ cd world
 python3 build_world.py          # needs: pillow, numpy, scipy
 python3 -m http.server 8000     # then open http://localhost:8000/web/
 ```
+
+The interactive map has both a **flat hex map** and a **drag-to-rotate 3D globe**
+(pure canvas — no external libraries), and a **political view** alongside
+satellite / biome / climate / elevation / terrain.
 
 *Names are placeholder-evocative and generated deterministically; rename freely.
 The geography is the load-bearing part.*

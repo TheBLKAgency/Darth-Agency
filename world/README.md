@@ -5,7 +5,8 @@ from a single equirectangular source map. The pipeline reads the map, overlays
 the hex grid baked into the art (**200 hexes around the equator at 124.5 mi
 across-flats → ~24,900 mi circumference**), and derives the planet's physical
 geography: terrain, elevation, climate, biomes, continents, oceans, mountain
-ranges, and rivers.
+ranges, rivers — and a layer of **46 generated nations** whose borders fall
+naturally onto the mountains, deserts, and coasts.
 
 | | |
 |---|---|
@@ -25,10 +26,11 @@ world/
 ├── source/              ← the original world map
 ├── data/
 │   ├── world_meta.json  ← planet constants
-│   ├── hexes.json       ← every hex: lon/lat, terrain, elevation, climate, biome
-│   └── regions.json     ← continents, oceans, ranges, rivers (with hex membership)
-├── render/              ← satellite map, globe views, biome/climate/elevation maps
-└── web/index.html       ← interactive pan/zoom hex map
+│   ├── hexes.json       ← every hex: lon/lat, terrain, elevation, climate, biome, nation
+│   ├── regions.json     ← continents, oceans, ranges, rivers (with hex membership)
+│   └── nations.json     ← 46 nations: capital, culture, government, borders, hexes
+├── render/              ← satellite + political maps, globe views, biome/climate/elev maps
+└── web/index.html       ← interactive hex map + drag-to-rotate 3D globe
 ```
 
 ## Quick start
@@ -44,10 +46,13 @@ python3 -m http.server 8000         # serve the interactive map
 
 ## The interactive map (`web/index.html`)
 
-- **Views:** satellite (relief-shaded), biome, climate, elevation, terrain.
-- **Drag** to pan, **scroll** to zoom, **hover** for a hex tooltip, **click** to
-  pin a hex and see its biome, climate band, elevation, coordinates, landmass,
-  and any mountain range it belongs to.
+- **Two projections:** a **flat hex map** (pan/zoom) and a **drag-to-rotate 3D
+  globe** (pure canvas, no libraries, with auto-spin).
+- **Views:** satellite (relief-shaded), **political**, biome, climate, elevation,
+  terrain — works in both projections.
+- **Hover** for a tooltip, **click** to pin a hex and see its biome, climate
+  band, elevation, aridity, coordinates, landmass, mountain range, and **which
+  nation owns it** (culture, government, capital).
 - Toggle the **hex grid**, **region labels**, and **rivers**.
 
 ## The data model (`data/hexes.json`)
@@ -58,12 +63,13 @@ Each hex is one record — query or import it into a game/sim:
 { "id": 8421, "col": 96, "row": 41, "lon": 12.6, "lat": -8.2,
   "terrain": "land", "elev": 0.63, "depth": 0.0,
   "climate": "equatorial", "biome": "Tropical Rainforest",
-  "greenness": 0.71, "dryness": 0.18 }
+  "greenness": 0.71, "aridity": 0.18, "nation": 12 }
 ```
 
 `regions.json` gives named **continents**, **oceans**, **ranges** (with peak
-heights), and **rivers** (with full hex-by-hex courses), each carrying the
-`hex_ids` that belong to it.
+heights), and **rivers** (with full hex-by-hex courses); `nations.json` gives the
+**46 polities** (capital, culture, government, dominant biome, borders) — each
+file carries the `hex_ids` that belong to every entity.
 
 ## Changing the world
 
@@ -71,8 +77,10 @@ Everything keys off constants at the top of `build_world.py`:
 
 - `HEX_ACROSS_FLATS_MI` / `HEXES_AROUND` — the scale. Change either and every
   derived figure (circumference, areas, the atlas) updates on the next run.
-- `biome_for()` — the biome rules (e.g. widen the desert threshold for a drier
-  world).
+- `biome_for()` / aridity weights in `classify_pixels()` — the biome rules
+  (widen the desert thresholds for a drier, Dune-like world).
+- `build_nations(target, dmin_deg, CAP)` — number of nations, their spacing
+  (big vs. small states), and how far power projects before land turns frontier.
 - `classify_pixels()` — how the source colors map to land / ocean / ice / height.
 
 Edit the source map and re-run, or tune the constants and re-run — the atlas,

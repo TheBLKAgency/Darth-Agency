@@ -17,5 +17,6 @@
   "earth_circumference_mi": 24901,
   "land_fraction": 0.351,
   "water_fraction": 0.549,
-  "ice_fraction": 0.1
+  "ice_fraction": 0.1,
+  "nation_count": 46
 }

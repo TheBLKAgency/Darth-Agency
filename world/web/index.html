@@ -13,7 +13,8 @@
   #stage { flex:1; position:relative; overflow:hidden; }
   canvas { display:block; cursor:grab; }
   canvas.drag { cursor:grabbing; }
-  #side { width:320px; background:var(--panel); border-left:1px solid #22304f;
+  #globe { position:absolute; inset:0; margin:auto; display:none; background:transparent; }
+  #side { width:330px; background:var(--panel); border-left:1px solid #22304f;
     display:flex; flex-direction:column; }
   header { padding:16px 18px 10px; border-bottom:1px solid #22304f; }
   header h1 { margin:0; font-size:20px; letter-spacing:.5px; }
@@ -22,26 +23,28 @@
   .sec h2 { margin:0 0 8px; font-size:11px; text-transform:uppercase;
     letter-spacing:1px; color:var(--muted); }
   .modes { display:flex; flex-wrap:wrap; gap:6px; }
-  button.mode { background:#1b2746; color:var(--ink); border:1px solid #2c3c63;
+  button.mode, button.proj { background:#1b2746; color:var(--ink); border:1px solid #2c3c63;
     border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer; }
-  button.mode.on { background:var(--acc); color:#04101f; border-color:var(--acc);
+  button.mode.on, button.proj.on { background:var(--acc); color:#04101f; border-color:var(--acc);
     font-weight:600; }
   label.chk { display:flex; align-items:center; gap:8px; font-size:13px;
     color:var(--ink); cursor:pointer; margin:4px 0; }
   #info { flex:1; overflow:auto; padding:12px 18px; font-size:13px; }
-  #info .row { display:flex; justify-content:space-between; padding:3px 0;
+  #info .row { display:flex; justify-content:space-between; gap:10px; padding:3px 0;
     border-bottom:1px dashed #22304f; }
-  #info .row span:first-child { color:var(--muted); }
+  #info .row span:first-child { color:var(--muted); white-space:nowrap; }
+  #info .row span:last-child { text-align:right; }
   #info h3 { margin:6px 0 4px; font-size:15px; color:var(--acc); }
-  #legend { font-size:12px; }
+  #info .nat { display:inline-block; width:11px; height:11px; border-radius:3px;
+    vertical-align:middle; margin-right:6px; border:1px solid #0006; }
+  #legend { font-size:12px; max-height:230px; overflow:auto; }
   #legend .item { display:flex; align-items:center; gap:8px; margin:3px 0; }
-  #legend .sw { width:14px; height:14px; border-radius:3px; border:1px solid #0006; }
+  #legend .sw { width:14px; height:14px; border-radius:3px; border:1px solid #0006; flex:none; }
   #tip { position:absolute; pointer-events:none; background:#0d1530ee;
     border:1px solid #2c3c63; border-radius:6px; padding:6px 9px; font-size:12px;
     color:var(--ink); transform:translate(12px,12px); display:none; max-width:240px; }
   #hud { position:absolute; left:10px; bottom:10px; font-size:11px; color:#cfe0ff;
     background:#0d1530aa; padding:6px 9px; border-radius:6px; }
-  .stat { color:var(--acc); font-weight:600; }
   a { color:var(--acc); }
 </style>
 </head>
@@ -49,8 +52,9 @@
 <div id="app">
   <div id="stage">
     <canvas id="cv"></canvas>
+    <canvas id="globe"></canvas>
     <div id="tip"></div>
-    <div id="hud">drag to pan · scroll to zoom · hover a hex</div>
+    <div id="hud">drag to pan/rotate · scroll to zoom · hover for details</div>
   </div>
   <div id="side">
     <header>
@@ -58,15 +62,20 @@
       <p id="sub">an Earth-sized hex world</p>
     </header>
     <div class="sec">
+      <h2>Projection</h2>
+      <div class="modes"><button class="proj on" data-p="flat">🗺 Flat map</button><button class="proj" data-p="globe">🌐 Globe</button></div>
+    </div>
+    <div class="sec">
       <h2>View</h2>
       <div class="modes" id="modes"></div>
     </div>
-    <div class="sec">
+    <div class="sec" id="opts">
       <label class="chk"><input type="checkbox" id="grid"> Hex grid lines</label>
       <label class="chk"><input type="checkbox" id="labels" checked> Region labels</label>
       <label class="chk"><input type="checkbox" id="rivers" checked> Rivers</label>
+      <label class="chk"><input type="checkbox" id="spin" checked> Auto-spin (globe)</label>
     </div>
-    <div class="sec" id="legendsec">
+    <div class="sec">
       <h2>Legend</h2>
       <div id="legend"></div>
     </div>
@@ -74,33 +83,38 @@
   </div>
 </div>
 <script>
-const MODES = ["satellite","biome","climate","elevation","terrain"];
+const MODES = ["satellite","political","biome","climate","elevation","terrain"];
+const TEX = { satellite:"satellite_map.png", political:"political_map.png",
+  biome:"biome_map.png", climate:"climate_map.png", elevation:"elevation_map.png",
+  terrain:"biome_map.png" };
 const BIOME_COLORS = {
   "Open Ocean":"#16386f","Coastal Waters":"#3c84ab","Sea Ice":"#dcebf5",
   "Glacier / Ice Cap":"#eef2fa","Polar Desert":"#c7ccd6","Tundra":"#9fa896",
   "Boreal Forest (Taiga)":"#2a5a46","Temperate Forest":"#287834",
   "Temperate Grassland / Steppe":"#aab456","Mediterranean Scrub":"#b49f4f",
-  "Subtropical Forest":"#3c8c47","Hot Desert":"#dcc379","Tropical Savanna":"#bdb05a",
-  "Tropical Seasonal Forest":"#469637","Tropical Rainforest":"#136528",
-  "Tropical Wet Plains":"#5aa050","Montane Highlands":"#82705a",
-  "Alpine / High Mountain":"#d2d2d7"
+  "Subtropical Forest":"#3c8c47","Hot Desert":"#dcc379","Cold Desert / Steppe":"#c8b48c",
+  "Tropical Savanna":"#bdb05a","Tropical Seasonal Forest":"#469637",
+  "Tropical Rainforest":"#136528","Tropical Wet Plains":"#5aa050",
+  "Montane Highlands":"#82705a","Alpine / High Mountain":"#d2d2d7"
 };
 const CLIMATE_COLORS = {
   polar:"#ebf0fa", subpolar:"#aac8dc", cool_temperate:"#5aa0b4",
   temperate:"#5ab46e", subtropical:"#dcc86e", tropical:"#e6a050", equatorial:"#d25a46"
 };
-let META, HEXES, REGIONS, colBuckets={}, byId={};
-let mode="satellite", showGrid=false, showLabels=true, showRivers=true;
+let META, HEXES, REGIONS, NATIONS, natById={}, colBuckets={}, byId={};
+let mode="satellite", proj="flat";
+let showGrid=false, showLabels=true, showRivers=true, autoSpin=true;
 let sat=new Image(), satReady=false;
 const cv=document.getElementById("cv"), ctx=cv.getContext("2d");
 const tip=document.getElementById("tip");
-// view transform (world px space = equirect at BASE resolution)
-let BW=2000, BH=1000;           // base map size in "world" px
-let scale=1, ox=0, oy=0;        // pan/zoom
+let BW=2000, BH=1000, scale=1, ox=0, oy=0, HS=10;
 
 function resize(){
   const st=document.getElementById("stage");
   cv.width=st.clientWidth; cv.height=st.clientHeight;
+  const gc=document.getElementById("globe");
+  const d=Math.min(st.clientWidth,st.clientHeight,560)-40; gc.width=gc.height=Math.max(200,d);
+  gc.style.width=gc.style.height=gc.width+"px";
   draw();
 }
 window.addEventListener("resize", resize);
@@ -110,195 +124,225 @@ function worldToScreen(x,y){ return [ x*scale+ox, y*scale+oy ]; }
 function screenToWorld(sx,sy){ return [ (sx-ox)/scale, (sy-oy)/scale ]; }
 
 function hexColor(h){
+  if(mode==="political"){
+    if(h.terrain==="water") return "#16386f";
+    if(h.terrain==="ice") return "#dcebf5";
+    if(h.nation==null) return "#49563f";
+    return natById[h.nation] ? natById[h.nation].color : "#666";
+  }
   if(mode==="biome") return BIOME_COLORS[h.biome]||"#000";
   if(mode==="climate") return h.terrain==="water"?"#16386f":(h.terrain==="ice"?"#eef2fa":CLIMATE_COLORS[h.climate]);
   if(mode==="elevation"){
     if(h.terrain!=="land") return h.terrain==="ice"?"#eef2fa":"#16386f";
-    const e=h.elev; const r=Math.round(60+180*e),g=Math.round(150-90*e),b=Math.round(70-30*e);
-    return `rgb(${r},${g},${b})`;
+    const e=h.elev; return `rgb(${Math.round(60+180*e)},${Math.round(150-90*e)},${Math.round(70-30*e)})`;
   }
   if(mode==="terrain") return h.terrain==="water"?"#1d5aa0":h.terrain==="ice"?"#eef2fa":"#3c8c3c";
-  return null; // satellite handled by image
+  return null;
 }
 
-// flat-top hex polygon, radius s (in world px). HS set in load().
-let HS=10; // hex edge length in world px
 function hexPath(cx,cy){
   ctx.beginPath();
-  for(let i=0;i<6;i++){
-    const a=Math.PI/180*(60*i);
-    const x=cx+HS*Math.cos(a), y=cy+HS*Math.sin(a);
-    i?ctx.lineTo(x,y):ctx.moveTo(x,y);
-  }
+  for(let i=0;i<6;i++){ const a=Math.PI/180*(60*i); const x=cx+HS*Math.cos(a), y=cy+HS*Math.sin(a); i?ctx.lineTo(x,y):ctx.moveTo(x,y); }
   ctx.closePath();
 }
 
 function draw(){
+  if(proj==="globe"){ return; }   // globe has its own RAF loop
   ctx.clearRect(0,0,cv.width,cv.height);
   ctx.fillStyle="#050a16"; ctx.fillRect(0,0,cv.width,cv.height);
-  // visible world bounds
   const [wx0,wy0]=screenToWorld(0,0), [wx1,wy1]=screenToWorld(cv.width,cv.height);
-
   if(mode==="satellite" && satReady){
-    ctx.imageSmoothingEnabled=true;
-    const [dx,dy]=worldToScreen(0,0);
+    const [dx,dy]=worldToScreen(0,0); ctx.imageSmoothingEnabled=true;
     ctx.drawImage(sat, dx,dy, BW*scale, BH*scale);
   }
   if(mode!=="satellite" || showGrid){
     for(const h of HEXES){
       const [wx,wy]=lonlatToWorld(h.lon,h.lat);
       if(wx<wx0-20||wx>wx1+20||wy<wy0-20||wy>wy1+20) continue;
-      const [sx,sy]=worldToScreen(wx,wy);
-      hexPath(sx,sy);
+      const [sx,sy]=worldToScreen(wx,wy); hexPath(sx,sy);
       if(mode!=="satellite"){ ctx.fillStyle=hexColor(h); ctx.fill(); }
       if(showGrid){ ctx.strokeStyle="rgba(255,255,255,.12)"; ctx.lineWidth=0.5; ctx.stroke(); }
     }
   }
-  if(showRivers && REGIONS) drawRivers(wx0,wy0,wx1,wy1);
+  if(showRivers && REGIONS) drawRivers();
   if(showLabels && REGIONS) drawLabels();
   if(selected) highlight(selected);
 }
-
 function drawRivers(){
   ctx.strokeStyle="rgba(90,180,255,.9)"; ctx.lineWidth=Math.max(1,1.6*scale);
-  for(const r of REGIONS.rivers){
-    ctx.beginPath();
-    r.path.forEach((id,i)=>{
-      const h=byId[id]; const [wx,wy]=lonlatToWorld(h.lon,h.lat); const [sx,sy]=worldToScreen(wx,wy);
-      i?ctx.lineTo(sx,sy):ctx.moveTo(sx,sy);
-    });
-    ctx.stroke();
-  }
+  for(const r of REGIONS.rivers){ ctx.beginPath();
+    r.path.forEach((id,i)=>{ const h=byId[id]; const [wx,wy]=lonlatToWorld(h.lon,h.lat); const [sx,sy]=worldToScreen(wx,wy); i?ctx.lineTo(sx,sy):ctx.moveTo(sx,sy); });
+    ctx.stroke(); }
 }
-
 function drawLabels(){
   ctx.textAlign="center"; ctx.textBaseline="middle";
-  const lab=(lon,lat,txt,size,col)=>{
-    const [wx,wy]=lonlatToWorld(lon,lat); const [sx,sy]=worldToScreen(wx,wy);
-    ctx.font=`${size}px Georgia, serif`;
-    ctx.lineWidth=3; ctx.strokeStyle="rgba(0,0,0,.7)"; ctx.strokeText(txt,sx,sy);
-    ctx.fillStyle=col; ctx.fillText(txt,sx,sy);
-  };
+  const lab=(lon,lat,txt,size,col)=>{ const [wx,wy]=lonlatToWorld(lon,lat); const [sx,sy]=worldToScreen(wx,wy);
+    ctx.font=`${size}px Georgia, serif`; ctx.lineWidth=3; ctx.strokeStyle="rgba(0,0,0,.7)"; ctx.strokeText(txt,sx,sy); ctx.fillStyle=col; ctx.fillText(txt,sx,sy); };
+  if(mode==="political" && NATIONS){
+    NATIONS.filter(n=>n.hex_count>=18).forEach(n=>{
+      lab(n.centroid.lon,n.centroid.lat,n.name,Math.max(10,12*Math.sqrt(scale)),"#fff8e6");
+      const [wx,wy]=lonlatToWorld(n.capital.lon,n.capital.lat); const [sx,sy]=worldToScreen(wx,wy);
+      ctx.fillStyle="#fff"; ctx.strokeStyle="#000"; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(sx,sy,3,0,7); ctx.fill(); ctx.stroke();
+    });
+    return;
+  }
   REGIONS.oceans.filter(o=>o.hex_count>300).forEach(o=>lab(o.centroid.lon,o.centroid.lat,o.name.toUpperCase(),Math.max(11,12*Math.sqrt(scale)),"#bcd6ff"));
   REGIONS.continents.forEach(c=>{
     if(c.kind==="Continent"||c.kind==="Subcontinent") lab(c.centroid.lon,c.centroid.lat,c.name,Math.max(14,18*Math.sqrt(scale)),"#fff8e6");
-    else if(c.hex_count>18) lab(c.centroid.lon,c.centroid.lat,c.name,Math.max(10,12*Math.sqrt(scale)),"#ffeedd");
-  });
-  REGIONS.ranges.slice().sort((a,b)=>b.hex_count-a.hex_count).slice(0,7)
-    .forEach(m=>lab(m.centroid.lon,m.centroid.lat,"▲ "+m.name,Math.max(9,11*Math.sqrt(scale)),"#ffd8c0"));
+    else if(c.hex_count>18) lab(c.centroid.lon,c.centroid.lat,c.name,Math.max(10,12*Math.sqrt(scale)),"#ffeedd"); });
+  REGIONS.ranges.slice().sort((a,b)=>b.hex_count-a.hex_count).slice(0,7).forEach(m=>lab(m.centroid.lon,m.centroid.lat,"▲ "+m.name,Math.max(9,11*Math.sqrt(scale)),"#ffd8c0"));
 }
-
 let selected=null;
-function highlight(h){
-  const [wx,wy]=lonlatToWorld(h.lon,h.lat); const [sx,sy]=worldToScreen(wx,wy);
-  hexPath(sx,sy); ctx.strokeStyle="#ffd166"; ctx.lineWidth=2.5; ctx.stroke();
-}
+function highlight(h){ const [wx,wy]=lonlatToWorld(h.lon,h.lat); const [sx,sy]=worldToScreen(wx,wy); hexPath(sx,sy); ctx.strokeStyle="#ffd166"; ctx.lineWidth=2.5; ctx.stroke(); }
 
 function findHex(lon,lat){
-  let col=Math.floor((lon+180)/360*META.grid_cols);
-  let best=null,bd=1e9;
-  for(let c=col-1;c<=col+1;c++){
-    const cc=((c%META.grid_cols)+META.grid_cols)%META.grid_cols;
-    for(const h of (colBuckets[cc]||[])){
-      const dy=h.lat-lat, dx=((h.lon-lon+540)%360)-180;
-      const d=dx*dx+dy*dy; if(d<bd){bd=d;best=h;}
-    }
-  }
+  let col=Math.floor((lon+180)/360*META.grid_cols), best=null,bd=1e9;
+  for(let c=col-1;c<=col+1;c++){ const cc=((c%META.grid_cols)+META.grid_cols)%META.grid_cols;
+    for(const h of (colBuckets[cc]||[])){ const dy=h.lat-lat, dx=((h.lon-lon+540)%360)-180; const d=dx*dx+dy*dy; if(d<bd){bd=d;best=h;} } }
   return best;
 }
-
-function continentOf(h){
-  for(const c of REGIONS.continents) if(c.hex_ids && c.hex_ids.includes(h.id)) return c.name;
-  return null;
-}
-function rangeOf(h){
-  for(const m of REGIONS.ranges) if(m.hex_ids && m.hex_ids.includes(h.id)) return m.name;
-  return null;
-}
+function continentOf(h){ for(const c of REGIONS.continents) if(c.hex_ids && c.hex_ids.includes(h.id)) return c.name; return null; }
+function rangeOf(h){ for(const m of REGIONS.ranges) if(m.hex_ids && m.hex_ids.includes(h.id)) return m.name; return null; }
 
 function showInfo(h){
   const cont=continentOf(h), rng=rangeOf(h);
+  const nat = h.nation!=null ? natById[h.nation] : null;
   const F=document.getElementById("info");
   F.innerHTML=`<h3>${h.biome}</h3>
+    ${nat?`<div class="row"><span>Nation</span><span><span class="nat" style="background:${nat.color}"></span>${nat.name}</span></div>
+           <div class="row"><span>Culture</span><span>${nat.culture}</span></div>
+           <div class="row"><span>Government</span><span>${nat.polity}</span></div>
+           <div class="row"><span>Capital at</span><span>${nat.capital.lat.toFixed(1)}°, ${nat.capital.lon.toFixed(1)}°</span></div>
+           <div class="row"><span>Nation area</span><span>${nat.area_mi2.toLocaleString()} mi²</span></div>`
+        :(h.terrain==="land"?`<div class="row"><span>Status</span><span>Unclaimed frontier</span></div>`:"")}
     ${cont?`<div class="row"><span>Landmass</span><span>${cont}</span></div>`:""}
     ${rng?`<div class="row"><span>Range</span><span>${rng}</span></div>`:""}
     <div class="row"><span>Terrain</span><span>${h.terrain}</span></div>
     <div class="row"><span>Climate band</span><span>${h.climate.replace("_"," ")}</span></div>
     <div class="row"><span>Elevation idx</span><span>${h.elev.toFixed(2)}</span></div>
+    <div class="row"><span>Aridity idx</span><span>${(h.aridity!=null?h.aridity:0).toFixed(2)}</span></div>
     <div class="row"><span>Coordinates</span><span>${h.lat.toFixed(1)}°, ${h.lon.toFixed(1)}°</span></div>
-    <div class="row"><span>Hex id</span><span>${h.id} (c${h.col},r${h.row})</span></div>
-    <div class="row"><span>Hex area</span><span>${META.hex_area_mi2.toLocaleString()} mi²</span></div>`;
+    <div class="row"><span>Hex</span><span>#${h.id} · ${META.hex_area_mi2.toLocaleString()} mi²</span></div>`;
 }
 
-// ---- interaction ----
-let dragging=false, lastX,lastY, moved=false;
+/* ---------- GLOBE (orthographic, pure canvas) ---------- */
+const gc=document.getElementById("globe"), gx=gc.getContext("2d");
+let lon0=0, lat0=12, texCache={}, gridIdx=null, gridSize=0, rafOn=false;
+function buildGridIdx(size){
+  const R=size/2-6, arr=[]; gridSize=size;
+  for(let py=0;py<size;py++) for(let pxl=0;pxl<size;pxl++){
+    const x=(pxl-size/2)/R, y=-(py-size/2)/R, r2=x*x+y*y;
+    if(r2<=1){ arr.push((py*size+pxl), x, y, Math.sqrt(1-r2)); }
+  }
+  gridIdx=new Float64Array(arr); // [pixIndex,x,y,z] repeating
+}
+function loadTex(name){
+  return new Promise(res=>{ if(texCache[name]) return res(texCache[name]);
+    const im=new Image(); im.onload=()=>{ const c=document.createElement("canvas"); c.width=im.width;c.height=im.height;
+      const cx2=c.getContext("2d"); cx2.drawImage(im,0,0);
+      texCache[name]={data:cx2.getImageData(0,0,im.width,im.height).data,w:im.width,h:im.height}; res(texCache[name]); };
+    im.src="../render/"+TEX[name]; });
+}
+let curTex=null;
+async function setGlobeTex(){ curTex=await loadTex(mode); }
+function renderGlobe(){
+  if(proj!=="globe"){ rafOn=false; return; }
+  const size=gc.width;
+  if(gridSize!==size) buildGridIdx(size);
+  if(!curTex){ requestAnimationFrame(renderGlobe); return; }
+  if(autoSpin && !gDragging) lon0=(lon0+0.25)%360;
+  const out=gx.createImageData(size,size), o=out.data, T=curTex, td=T.data;
+  const la0=lat0*Math.PI/180, slat=Math.sin(la0), clat=Math.cos(la0);
+  for(let i=0;i<gridIdx.length;i+=4){
+    const pix=gridIdx[i]<<2, x=gridIdx[i+1], y=gridIdx[i+2], z=gridIdx[i+3];
+    const lat=Math.asin(z*slat+y*clat);
+    let lon=lon0*Math.PI/180 + Math.atan2(x, z*clat - y*slat);
+    let u=(((lon*180/Math.PI)+180)%360+360)%360/360, v=(90-lat*180/Math.PI)/180;
+    const sxp=(u*T.w)|0, syp=Math.min(T.h-1,(v*T.h)|0), si=((syp*T.w+sxp)<<2);
+    const lim=0.45+0.55*z;
+    o[pix]=td[si]*lim; o[pix+1]=td[si+1]*lim; o[pix+2]=td[si+2]*lim; o[pix+3]=255;
+  }
+  gx.putImageData(out,0,0);
+  // atmosphere ring
+  gx.save(); gx.globalCompositeOperation="lighter";
+  const R=size/2-6, g=gx.createRadialGradient(size/2,size/2,R*0.92,size/2,size/2,R*1.06);
+  g.addColorStop(0,"rgba(80,150,255,0)"); g.addColorStop(0.6,"rgba(90,160,255,0.35)"); g.addColorStop(1,"rgba(90,160,255,0)");
+  gx.fillStyle=g; gx.beginPath(); gx.arc(size/2,size/2,R*1.06,0,7); gx.fill(); gx.restore();
+  requestAnimationFrame(renderGlobe);
+}
+function startGlobe(){ if(!rafOn){ rafOn=true; setGlobeTex().then(()=>requestAnimationFrame(renderGlobe)); } }
+
+/* ---------- interaction (flat) ---------- */
+let dragging=false,lastX,lastY,moved=false;
 cv.addEventListener("mousedown",e=>{dragging=true;moved=false;lastX=e.clientX;lastY=e.clientY;cv.classList.add("drag");});
-window.addEventListener("mouseup",()=>{dragging=false;cv.classList.remove("drag");});
+window.addEventListener("mouseup",()=>{dragging=false;gDragging=false;cv.classList.remove("drag");});
 window.addEventListener("mousemove",e=>{
+  if(proj==="globe") return;
   const rect=cv.getBoundingClientRect(), mx=e.clientX-rect.left, my=e.clientY-rect.top;
   if(dragging){ ox+=e.clientX-lastX; oy+=e.clientY-lastY; lastX=e.clientX; lastY=e.clientY; moved=true; draw(); tip.style.display="none"; return; }
   if(mx<0||my<0||mx>cv.width||my>cv.height){tip.style.display="none";return;}
-  const [wx,wy]=screenToWorld(mx,my);
-  const lon=wx/BW*360-180, lat=90-wy/BH*180;
+  const [wx,wy]=screenToWorld(mx,my); const lon=wx/BW*360-180, lat=90-wy/BH*180;
   if(Math.abs(lat)>90){tip.style.display="none";return;}
   const h=findHex(lon,lat);
   if(h){ tip.style.display="block"; tip.style.left=mx+"px"; tip.style.top=my+"px";
-    tip.innerHTML=`<b>${h.biome}</b><br>${h.climate.replace("_"," ")} · elev ${h.elev.toFixed(2)}<br>${h.lat.toFixed(1)}°, ${h.lon.toFixed(1)}°`; }
+    const nat=h.nation!=null?natById[h.nation]:null;
+    tip.innerHTML=`<b>${h.biome}</b><br>${nat?nat.name+"<br>":""}${h.climate.replace("_"," ")} · ${h.lat.toFixed(1)}°, ${h.lon.toFixed(1)}°`; }
 });
-cv.addEventListener("click",e=>{
-  if(moved) return;
+cv.addEventListener("click",e=>{ if(moved||proj==="globe") return;
   const rect=cv.getBoundingClientRect(), mx=e.clientX-rect.left, my=e.clientY-rect.top;
-  const [wx,wy]=screenToWorld(mx,my);
-  const h=findHex(wx/BW*360-180, 90-wy/BH*180);
-  if(h){ selected=h; showInfo(h); draw(); }
-});
-cv.addEventListener("wheel",e=>{
-  e.preventDefault();
+  const [wx,wy]=screenToWorld(mx,my); const h=findHex(wx/BW*360-180, 90-wy/BH*180);
+  if(h){ selected=h; showInfo(h); draw(); } });
+cv.addEventListener("wheel",e=>{ if(proj==="globe") return; e.preventDefault();
   const rect=cv.getBoundingClientRect(), mx=e.clientX-rect.left, my=e.clientY-rect.top;
-  const [wx,wy]=screenToWorld(mx,my);
-  const f=e.deltaY<0?1.12:1/1.12;
-  scale=Math.min(12,Math.max(0.4,scale*f));
-  ox=mx-wx*scale; oy=my-wy*scale; draw();
-},{passive:false});
+  const [wx,wy]=screenToWorld(mx,my); const f=e.deltaY<0?1.12:1/1.12; scale=Math.min(12,Math.max(0.4,scale*f));
+  ox=mx-wx*scale; oy=my-wy*scale; draw(); },{passive:false});
 
-function buildModes(){
-  const m=document.getElementById("modes");
-  MODES.forEach(x=>{
-    const b=document.createElement("button"); b.className="mode"+(x===mode?" on":"");
-    b.textContent=x; b.onclick=()=>{mode=x;[...m.children].forEach(c=>c.classList.toggle("on",c.textContent===x));buildLegend();draw();};
-    m.appendChild(b);
-  });
-}
-function buildLegend(){
-  const L=document.getElementById("legend"); L.innerHTML="";
-  let entries=[];
-  if(mode==="biome") entries=Object.entries(BIOME_COLORS);
+/* globe drag-to-rotate */
+let gDragging=false,gLastX,gLastY;
+gc.addEventListener("mousedown",e=>{gDragging=true;gLastX=e.clientX;gLastY=e.clientY;});
+window.addEventListener("mousemove",e=>{ if(!gDragging) return;
+  lon0=(lon0-(e.clientX-gLastX)*0.4+360)%360; lat0=Math.max(-85,Math.min(85,lat0+(e.clientY-gLastY)*0.4));
+  gLastX=e.clientX; gLastY=e.clientY; });
+
+/* ---------- UI ---------- */
+function buildModes(){ const m=document.getElementById("modes"); m.innerHTML="";
+  MODES.forEach(x=>{ const b=document.createElement("button"); b.className="mode"+(x===mode?" on":""); b.textContent=x;
+    b.onclick=()=>{ mode=x; [...m.children].forEach(c=>c.classList.toggle("on",c.textContent===x)); buildLegend();
+      if(proj==="globe"){ curTex=null; setGlobeTex(); } else draw(); }; m.appendChild(b); }); }
+function buildLegend(){ const L=document.getElementById("legend"); L.innerHTML=""; let entries=[];
+  if(mode==="political"){ entries=(NATIONS||[]).slice().sort((a,b)=>b.hex_count-a.hex_count).slice(0,16).map(n=>[n.name,n.color]); entries.push(["unclaimed frontier","#49563f"]); }
+  else if(mode==="biome") entries=Object.entries(BIOME_COLORS);
   else if(mode==="climate") entries=Object.entries(CLIMATE_COLORS).map(([k,v])=>[k.replace("_"," "),v]);
   else if(mode==="elevation") entries=[["lowland","rgb(60,150,70)"],["upland","rgb(150,105,55)"],["high","rgb(240,60,40)"],["ocean","#16386f"]];
   else if(mode==="terrain") entries=[["land","#3c8c3c"],["water","#1d5aa0"],["ice","#eef2fa"]];
   else entries=[["relief-shaded satellite","#3c84ab"]];
-  for(const [k,v] of entries){ const d=document.createElement("div"); d.className="item";
-    d.innerHTML=`<span class="sw" style="background:${v}"></span>${k}`; L.appendChild(d); }
-}
+  for(const [k,v] of entries){ const d=document.createElement("div"); d.className="item"; d.innerHTML=`<span class="sw" style="background:${v}"></span>${k}`; L.appendChild(d); } }
+
+document.querySelectorAll(".proj").forEach(b=>b.onclick=()=>{
+  proj=b.dataset.p; document.querySelectorAll(".proj").forEach(x=>x.classList.toggle("on",x===b));
+  const flat=proj==="flat"; cv.style.display=flat?"block":"none"; gc.style.display=flat?"none":"block";
+  document.getElementById("hud").textContent=flat?"drag to pan · scroll to zoom · hover for details":"drag to rotate · toggle auto-spin in options";
+  if(flat) draw(); else startGlobe();
+});
 document.getElementById("grid").onchange=e=>{showGrid=e.target.checked;draw();};
 document.getElementById("labels").onchange=e=>{showLabels=e.target.checked;draw();};
 document.getElementById("rivers").onchange=e=>{showRivers=e.target.checked;draw();};
+document.getElementById("spin").onchange=e=>{autoSpin=e.target.checked;};
 
 async function load(){
-  const [hx,rg]=await Promise.all([
+  const [hx,rg,nt]=await Promise.all([
     fetch("../data/hexes.json").then(r=>r.json()),
-    fetch("../data/regions.json").then(r=>r.json())
+    fetch("../data/regions.json").then(r=>r.json()),
+    fetch("../data/nations.json").then(r=>r.json())
   ]);
-  META=hx.meta; HEXES=hx.hexes; REGIONS=rg;
+  META=hx.meta; HEXES=hx.hexes; REGIONS=rg; NATIONS=nt.nations;
+  NATIONS.forEach(n=>natById[n.id]=n);
   HEXES.forEach(h=>{ byId[h.id]=h; (colBuckets[h.col]=colBuckets[h.col]||[]).push(h); });
-  HS = (BW/META.grid_cols)/1.5;   // flat-top edge length in world px
+  HS=(BW/META.grid_cols)/1.5;
   document.getElementById("sub").textContent =
-    `${META.circumference_mi.toLocaleString()} mi around · ${META.total_hexes_estimate.toLocaleString()} hexes · ${(META.land_fraction*100).toFixed(0)}% land`;
-  sat.onload=()=>{satReady=true;draw();};
-  sat.src="../render/satellite_map.png";
-  // initial fit
-  const st=document.getElementById("stage");
-  scale=st.clientWidth/BW; ox=0; oy=(st.clientHeight-BH*scale)/2;
+    `${META.circumference_mi.toLocaleString()} mi around · ${NATIONS.length} nations · ${(META.land_fraction*100).toFixed(0)}% land`;
+  sat.onload=()=>{satReady=true;draw();}; sat.src="../render/satellite_map.png";
+  const st=document.getElementById("stage"); scale=st.clientWidth/BW; ox=0; oy=(st.clientHeight-BH*scale)/2;
   buildModes(); buildLegend(); resize();
 }
 load();
