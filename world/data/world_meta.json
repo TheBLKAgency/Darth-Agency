@@ -1,0 +1,22 @@
+{
+  "name": "Vethara",
+  "hex_across_flats_mi": 124.5,
+  "hexes_around_equator": 200,
+  "circumference_mi": 24900,
+  "circumference_km": 40073,
+  "radius_mi": 3963,
+  "radius_km": 6378,
+  "diameter_mi": 7926,
+  "surface_area_mi2": 197355313,
+  "surface_area_km2": 511148229,
+  "hex_area_mi2": 13424,
+  "hex_area_km2": 34767,
+  "total_hexes_estimate": 14702,
+  "grid_cols": 200,
+  "grid_rows": 88,
+  "earth_circumference_mi": 24901,
+  "land_fraction": 0.351,
+  "water_fraction": 0.549,
+  "ice_fraction": 0.1,
+  "nation_count": 46
+}
